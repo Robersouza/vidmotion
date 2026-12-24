@@ -35,6 +35,8 @@ class S3StorageService:
         client_config = Config(
             signature_version="s3v4",
             s3={"addressing_style": settings.s3_addressing_style},
+            request_checksum_calculation="when_required",
+            response_checksum_validation="when_required",
             retries={"max_attempts": 3, "mode": "standard"},
             connect_timeout=5,
             read_timeout=30,

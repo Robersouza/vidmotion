@@ -33,6 +33,8 @@ def test_boto3_presigned_url_uses_15_minute_expiry() -> None:
         s3_presigned_url_ttl_seconds=900,
     )
     service = S3StorageService(settings)
+    assert service._client._client_config.request_checksum_calculation == "when_required"
+    assert service._client._client_config.response_checksum_validation == "when_required"
     url = service.generate_presigned_get_url(
         key="uploads/11111111-1111-1111-1111-111111111111/22222222-2222-4222-8222-222222222222.jpg"
     )
