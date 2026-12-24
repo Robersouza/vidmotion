@@ -1,0 +1,327 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  Eye,
+  Loader2,
+  Radio,
+  RefreshCw,
+  Trash2,
+} from "lucide-react";
+
+import { Alert } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { ApiError, JobItem, JobListResponse, JobStatus, api } from "@/lib/api";
+
+interface JobListProps {
+  data: JobListResponse | null;
+  loading: boolean;
+  page: number;
+  onPageChange: (nextPage: number) => void;
+  onRefresh: () => Promise<void> | void;
+  onStatusUpdate: (jobId: string, nextStatus: JobStatus | "deleted") => void;
+}
+
+const STATUS_META: Record<
+  JobStatus,
+  {
+    label: string;
+    variant: "queued" | "running" | "review" | "ready" | "destructive";
+  }
+> = {
+  queued: { label: "queued", variant: "queued" },
+  running: { label: "running", variant: "running" },
+  needs_review: { label: "needs_review", variant: "review" },
+  ready: { label: "ready", variant: "ready" },
+  failed: { label: "failed", variant: "destructive" },
+};
+
+export function JobList({
+  data,
+  loading,
+  page,
+  onPageChange,
+  onRefresh,
+  onStatusUpdate,
+}: JobListProps) {
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [selectedJob, setSelectedJob] = useState<JobItem | null>(null);
+  const [detailLoadingId, setDetailLoadingId] = useState<string | null>(null);
+  const [liveIds, setLiveIds] = useState<Record<string, boolean>>({});
+  const [error, setError] = useState<string | null>(null);
+
+  const items = data?.items ?? [];
+
+  // Subscribe to SSE for active/queued jobs on the current page.
+  useEffect(() => {
+    const sources: EventSource[] = [];
+    const activeJobs = items.filter(
+      (job) => job.status !== "ready" && job.status !== "failed"
+    );
+
+    for (const job of activeJobs) {
+      const source = api.subscribeJobEvents(
+        job.id,
+        (payload) => {
+          setLiveIds((prev) => ({ ...prev, [job.id]: true }));
+          onStatusUpdate(payload.job_id, payload.status);
+          if (payload.status === "deleted") {
+            source.close();
+          }
+        },
+        () => {
+          setLiveIds((prev) => ({ ...prev, [job.id]: false }));
+        }
+      );
+      sources.push(source);
+    }
+
+    return () => {
+      for (const source of sources) {
+        source.close();
+      }
+    };
+    // Re-subscribe when the set of active job IDs on the page changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [items.map((j) => `${j.id}:${j.status}`).join(",")]);
+
+  async function handleInspect(jobId: string) {
+    setError(null);
+    setDetailLoadingId(jobId);
+    try {
+      const fresh = await api.getJob(jobId);
+      setSelectedJob(fresh);
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? err.detail
+          : "Não foi possível carregar os detalhes do job."
+      );
+    } finally {
+      setDetailLoadingId(null);
+    }
+  }
+
+  async function handleDelete(jobId: string) {
+    setError(null);
+    setDeletingId(jobId);
+    try {
+      await api.deleteJob(jobId);
+      if (selectedJob?.id === jobId) {
+        setSelectedJob(null);
+      }
+      await onRefresh();
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? err.detail
+          : "Não foi possível excluir o job."
+      );
+    } finally {
+      setDeletingId(null);
+    }
+  }
+
+  const totalPages = data ? Math.max(1, Math.ceil(data.total / data.limit)) : 1;
+
+  return (
+    <Card>
+      <CardHeader className="flex flex-row items-center justify-between space-y-0">
+        <div>
+          <CardTitle className="text-lg">Seus jobs</CardTitle>
+          <CardDescription>
+            {data
+              ? `${data.total} ${data.total === 1 ? "job" : "jobs"} no total • atualização ao vivo via SSE`
+              : "Carregando fila..."}
+          </CardDescription>
+        </div>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() => void onRefresh()}
+          disabled={loading}
+        >
+          <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
+          Atualizar
+        </Button>
+      </CardHeader>
+
+      <CardContent className="space-y-4">
+        {error && <Alert variant="destructive">{error}</Alert>}
+
+        {selectedJob && (
+          <div className="rounded-lg border border-primary/30 bg-primary/5 p-4 text-xs">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-foreground">
+                Detalhes do job {selectedJob.id}
+              </span>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setSelectedJob(null)}
+              >
+                Fechar
+              </Button>
+            </div>
+            <dl className="mt-2 grid gap-1 sm:grid-cols-2">
+              <div>
+                <dt className="text-muted-foreground">Status</dt>
+                <dd className="font-mono">{selectedJob.status}</dd>
+              </div>
+              <div>
+                <dt className="text-muted-foreground">Chave no bucket</dt>
+                <dd className="truncate font-mono">{selectedJob.source_key}</dd>
+              </div>
+              <div>
+                <dt className="text-muted-foreground">Criado em</dt>
+                <dd>{new Date(selectedJob.created_at).toLocaleString("pt-BR")}</dd>
+              </div>
+              <div>
+                <dt className="text-muted-foreground">URL assinada (15 min)</dt>
+                <dd className="truncate">
+                  <a
+                    href={selectedJob.source_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-primary underline"
+                  >
+                    Abrir imagem original
+                  </a>
+                </dd>
+              </div>
+            </dl>
+          </div>
+        )}
+
+        {loading && items.length === 0 ? (
+          <div className="flex items-center justify-center py-12 text-sm text-muted-foreground">
+            <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+            Carregando jobs...
+          </div>
+        ) : items.length === 0 ? (
+          <div className="rounded-lg border border-dashed border-border py-12 text-center text-sm text-muted-foreground">
+            Nenhum job ainda. Envie uma foto acima para criar o primeiro.
+          </div>
+        ) : (
+          <div className="divide-y divide-border rounded-lg border border-border">
+            {items.map((job) => {
+              const statusMeta = STATUS_META[job.status];
+              const isLive = Boolean(liveIds[job.id]);
+              return (
+                <div
+                  key={job.id}
+                  className="flex flex-col gap-4 p-4 sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <div className="flex items-center gap-4 min-w-0">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={job.source_url}
+                      alt={`Miniatura do job ${job.id}`}
+                      className="h-14 w-14 flex-shrink-0 rounded-md border border-border bg-muted object-cover"
+                    />
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-sm font-medium">
+                          {job.id.slice(0, 8)}...
+                        </span>
+                        <Badge variant={statusMeta.variant}>
+                          {statusMeta.label}
+                        </Badge>
+                        {isLive && (
+                          <span className="inline-flex items-center gap-1 text-xs text-emerald-400">
+                            <Radio className="h-3 w-3" />
+                            SSE
+                          </span>
+                        )}
+                      </div>
+                      <p className="truncate font-mono text-xs text-muted-foreground">
+                        {job.source_key}
+                      </p>
+                      <p className="text-xs text-muted-foreground">
+                        Criado em{" "}
+                        {new Date(job.created_at).toLocaleString("pt-BR")}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2 self-end sm:self-center">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => void handleInspect(job.id)}
+                      disabled={detailLoadingId === job.id}
+                    >
+                      {detailLoadingId === job.id ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Eye className="h-4 w-4" />
+                      )}
+                      Detalhes
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="destructive"
+                      size="sm"
+                      onClick={() => void handleDelete(job.id)}
+                      disabled={deletingId === job.id}
+                    >
+                      {deletingId === job.id ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Trash2 className="h-4 w-4" />
+                      )}
+                      Excluir
+                    </Button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {data && data.total > data.limit && (
+          <div className="flex items-center justify-between pt-2 text-sm">
+            <span className="text-muted-foreground">
+              Página {page} de {totalPages}
+            </span>
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => onPageChange(Math.max(1, page - 1))}
+                disabled={page <= 1 || loading}
+              >
+                <ChevronLeft className="h-4 w-4" />
+                Anterior
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => onPageChange(page + 1)}
+                disabled={!data.has_next || loading}
+              >
+                Próxima
+                <ChevronRight className="h-4 w-4" />
+              </Button>
+            </div>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}

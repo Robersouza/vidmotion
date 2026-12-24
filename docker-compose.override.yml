@@ -1,0 +1,13 @@
+# Sobreposição automática para execução local (`docker compose up`).
+# O Coolify carrega apenas `/docker-compose.yml` e ignora este arquivo em produção.
+
+services:
+  api:
+    environment:
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+
+  web:
+    ports:
+      - "127.0.0.1:${WEB_PORT:-3000}:3000"

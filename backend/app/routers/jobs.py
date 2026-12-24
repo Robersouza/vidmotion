@@ -1,0 +1,391 @@
+from __future__ import annotations
+
+import asyncio
+import base64
+from collections.abc import AsyncIterator
+from datetime import datetime, timezone
+import json
+import logging
+from typing import Any
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi.responses import StreamingResponse
+from redis.asyncio import Redis
+from sqlalchemy import and_, func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.config import Settings
+from app.deps import (
+    authenticate_user_from_request,
+    get_app_settings,
+    get_arq_pool,
+    get_current_user,
+    get_db_session,
+    get_redis,
+    get_storage,
+    require_csrf,
+)
+from app.models import Job, User
+from app.rate_limit import enforce_sliding_window_rate_limit
+from app.redis_client import (
+    JOB_EVENTS_CHANNEL_PREFIX,
+    clear_upload_cache,
+    is_upload_cached,
+    publish_job_event,
+)
+from app.schemas import (
+    JobCreateRequest,
+    JobCreateResponse,
+    JobItem,
+    JobListResponse,
+)
+from app.storage import StorageProtocol
+
+logger = logging.getLogger(__name__)
+router = APIRouter(prefix="/v1", tags=["jobs"])
+HTTP_422_STATUS = getattr(status, "HTTP_422_UNPROCESSABLE_CONTENT", 422)
+
+TERMINAL_EVENT_STATUSES = frozenset({"ready", "failed", "deleted"})
+
+
+def _encode_cursor(created_at: datetime, job_id: UUID) -> str:
+    raw = f"{created_at.isoformat()}|{job_id}".encode("utf-8")
+    return base64.urlsafe_b64encode(raw).decode("ascii")
+
+
+def _decode_cursor(cursor: str) -> tuple[datetime, UUID]:
+    try:
+        raw = base64.urlsafe_b64decode(cursor.encode("ascii")).decode("utf-8")
+        ts_str, id_str = raw.split("|", 1)
+        return datetime.fromisoformat(ts_str), UUID(id_str)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=HTTP_422_STATUS,
+            detail="Invalid pagination cursor.",
+        ) from exc
+
+
+def _to_job_item(job: Job, storage: StorageProtocol) -> JobItem:
+    return JobItem(
+        id=job.id,
+        source_key=job.source_key,
+        source_url=storage.generate_presigned_get_url(key=job.source_key),
+        status=job.status,  # type: ignore[arg-type]
+        error_code=job.error_code,
+        created_at=job.created_at,
+        finished_at=job.finished_at,
+    )
+
+
+@router.post(
+    "/jobs",
+    response_model=JobCreateResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_csrf)],
+)
+async def create_job(
+    payload: JobCreateRequest,
+    current_user: User = Depends(get_current_user),
+    settings: Settings = Depends(get_app_settings),
+    db: AsyncSession = Depends(get_db_session),
+    redis: Redis = Depends(get_redis),
+    arq_pool: Any = Depends(get_arq_pool),
+    storage: StorageProtocol = Depends(get_storage),
+) -> JobCreateResponse:
+    expected_prefix = f"uploads/{current_user.id}/"
+    if not payload.source_key.startswith(expected_prefix):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Source key does not belong to the authenticated user.",
+        )
+
+    await enforce_sliding_window_rate_limit(
+        redis,
+        scope="jobs",
+        subject_id=str(current_user.id),
+        limit=settings.rate_limit_jobs_per_hour,
+        window_seconds=3600,
+    )
+
+    exists = await is_upload_cached(
+        redis,
+        key=payload.source_key,
+        user_id=str(current_user.id),
+    )
+    if not exists:
+        exists = await storage.head_object(key=payload.source_key)
+    if not exists:
+        raise HTTPException(
+            status_code=HTTP_422_STATUS,
+            detail="Uploaded source object was not found.",
+        )
+
+    job = Job(
+        user_id=current_user.id,
+        source_key=payload.source_key,
+        status="queued",
+    )
+    db.add(job)
+    await db.commit()
+    await db.refresh(job)
+
+    await arq_pool.enqueue_job(
+        "process_job",
+        str(job.id),
+        _job_id=f"job:{job.id}",
+    )
+
+    try:
+        await publish_job_event(
+            redis,
+            job_id=str(job.id),
+            payload={
+                "job_id": str(job.id),
+                "status": job.status,
+                "error_code": job.error_code,
+                "created_at": job.created_at.isoformat(),
+                "finished_at": None,
+            },
+        )
+    except Exception:
+        logger.warning(
+            "Failed to publish initial job SSE event",
+            extra={"job_id": str(job.id)},
+        )
+
+    logger.info(
+        "Job queued",
+        extra={
+            "job_id": str(job.id),
+            "user_id": str(current_user.id),
+            "source_key": job.source_key,
+            "status": job.status,
+        },
+    )
+    return JobCreateResponse(job_id=job.id)
+
+
+@router.get("/jobs", response_model=JobListResponse)
+async def list_jobs(
+    page: int = Query(default=1, ge=1, le=10000),
+    limit: int = Query(default=20, ge=1, le=100),
+    cursor: str | None = Query(default=None),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db_session),
+    storage: StorageProtocol = Depends(get_storage),
+) -> JobListResponse:
+    total_result = await db.execute(
+        select(func.count()).select_from(Job).where(Job.user_id == current_user.id)
+    )
+    total = int(total_result.scalar_one())
+
+    stmt = select(Job).where(Job.user_id == current_user.id)
+    if cursor:
+        cursor_ts, cursor_id = _decode_cursor(cursor)
+        stmt = stmt.where(
+            or_(
+                Job.created_at < cursor_ts,
+                and_(Job.created_at == cursor_ts, Job.id < cursor_id),
+            )
+        )
+        stmt = stmt.order_by(Job.created_at.desc(), Job.id.desc()).limit(limit + 1)
+    else:
+        offset = (page - 1) * limit
+        stmt = (
+            stmt.order_by(Job.created_at.desc(), Job.id.desc())
+            .offset(offset)
+            .limit(limit + 1)
+        )
+
+    rows = list((await db.execute(stmt)).scalars().all())
+    has_next = len(rows) > limit
+    page_rows = rows[:limit]
+    next_cursor = (
+        _encode_cursor(page_rows[-1].created_at, page_rows[-1].id)
+        if has_next and page_rows
+        else None
+    )
+
+    return JobListResponse(
+        items=[_to_job_item(job, storage) for job in page_rows],
+        total=total,
+        page=page,
+        limit=limit,
+        has_next=has_next,
+        next_cursor=next_cursor,
+    )
+
+
+@router.get("/jobs/{job_id}", response_model=JobItem)
+async def get_job(
+    job_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db_session),
+    storage: StorageProtocol = Depends(get_storage),
+) -> JobItem:
+    result = await db.execute(
+        select(Job).where(Job.id == job_id, Job.user_id == current_user.id)
+    )
+    job = result.scalar_one_or_none()
+    if job is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Job not found.",
+        )
+    return _to_job_item(job, storage)
+
+
+@router.delete(
+    "/jobs/{job_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(require_csrf)],
+)
+async def delete_job(
+    job_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db_session),
+    redis: Redis = Depends(get_redis),
+    storage: StorageProtocol = Depends(get_storage),
+) -> Response:
+    result = await db.execute(
+        select(Job).where(Job.id == job_id, Job.user_id == current_user.id)
+    )
+    job = result.scalar_one_or_none()
+    if job is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Job not found.",
+        )
+
+    source_key = job.source_key
+    other_refs_result = await db.execute(
+        select(func.count())
+        .select_from(Job)
+        .where(Job.source_key == source_key, Job.id != job.id)
+    )
+    other_refs = int(other_refs_result.scalar_one())
+
+    if other_refs == 0:
+        await storage.delete_object(key=source_key)
+        await clear_upload_cache(redis, key=source_key)
+
+    await db.delete(job)
+    await db.commit()
+
+    try:
+        await publish_job_event(
+            redis,
+            job_id=str(job_id),
+            payload={
+                "job_id": str(job_id),
+                "status": "deleted",
+                "error_code": None,
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            },
+        )
+    except Exception:
+        logger.warning(
+            "Failed to publish job deletion SSE event",
+            extra={"job_id": str(job_id)},
+        )
+
+    logger.info(
+        "Job deleted",
+        extra={
+            "job_id": str(job_id),
+            "user_id": str(current_user.id),
+            "object_deleted": other_refs == 0,
+        },
+    )
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/jobs/{job_id}/events")
+async def stream_job_events(
+    job_id: UUID,
+    request: Request,
+    settings: Settings = Depends(get_app_settings),
+    redis: Redis = Depends(get_redis),
+) -> StreamingResponse:
+    # Use a short-lived DB session so SSE streams never hold a pooled DB connection.
+    async with request.app.state.session_factory() as db:
+        current_user = await authenticate_user_from_request(
+            request, settings, redis, db
+        )
+        result = await db.execute(
+            select(Job).where(Job.id == job_id, Job.user_id == current_user.id)
+        )
+        job = result.scalar_one_or_none()
+        if job is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Job not found.",
+            )
+        initial_status = job.status
+        initial_snapshot = {
+            "job_id": str(job.id),
+            "status": job.status,
+            "error_code": job.error_code,
+            "created_at": job.created_at.isoformat(),
+            "finished_at": job.finished_at.isoformat() if job.finished_at else None,
+        }
+
+    async def event_generator() -> AsyncIterator[str]:
+        yield f"event: status\ndata: {json.dumps(initial_snapshot)}\n\n"
+
+        if initial_status in TERMINAL_EVENT_STATUSES:
+            return
+
+        channel = f"{JOB_EVENTS_CHANNEL_PREFIX}{job_id}"
+        pubsub = redis.pubsub()
+        await pubsub.subscribe(channel)
+        loop = asyncio.get_running_loop()
+        last_heartbeat = loop.time()
+
+        try:
+            while True:
+                if await request.is_disconnected():
+                    break
+
+                message = await pubsub.get_message(
+                    ignore_subscribe_messages=True,
+                    timeout=1.0,
+                )
+                if message and message.get("type") == "message":
+                    raw_data = message.get("data")
+                    data_str = (
+                        raw_data.decode("utf-8")
+                        if isinstance(raw_data, bytes)
+                        else str(raw_data)
+                    )
+                    yield f"event: status\ndata: {data_str}\n\n"
+                    try:
+                        parsed = json.loads(data_str)
+                        if parsed.get("status") in TERMINAL_EVENT_STATUSES:
+                            break
+                    except json.JSONDecodeError:
+                        pass
+                else:
+                    now = loop.time()
+                    if now - last_heartbeat >= settings.sse_heartbeat_seconds:
+                        yield ": keepalive\n\n"
+                        last_heartbeat = now
+        except asyncio.CancelledError:
+            raise
+        finally:
+            try:
+                await pubsub.unsubscribe(channel)
+                await pubsub.aclose()
+            except Exception:
+                pass
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
