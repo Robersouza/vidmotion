@@ -17,7 +17,7 @@ export const metadata: Metadata = {
 function getRuntimeConfigScript(): string {
   const apiUrl = (
     process.env.API_PUBLIC_URL ||
-    process.env.SERVICE_URL_API_8000 ||
+    process.env.SERVICE_URL_API ||
     process.env.NEXT_PUBLIC_API_URL ||
     ""
   ).replace(/\/+$/, "");
