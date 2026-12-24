@@ -35,6 +35,10 @@ def test_boto3_presigned_url_uses_15_minute_expiry() -> None:
     service = S3StorageService(settings)
     assert service._client._client_config.request_checksum_calculation == "when_required"
     assert service._client._client_config.response_checksum_validation == "when_required"
+    # Verify Expect: 100-continue handler is unregistered for Backblaze B2 compatibility
+    from botocore.handlers import add_expect_header
+    registered = service._client.meta.events._emitter._handlers.prefix_search("before-call.s3")
+    assert add_expect_header not in registered
     url = service.generate_presigned_get_url(
         key="uploads/11111111-1111-1111-1111-111111111111/22222222-2222-4222-8222-222222222222.jpg"
     )

@@ -76,6 +76,18 @@ class Settings(BaseSettings):
     sentry_dsn: str = ""
     sentry_traces_sample_rate: float = Field(default=0.1, ge=0.0, le=1.0)
 
+    @field_validator(
+        "s3_endpoint_url",
+        "s3_region",
+        "s3_bucket",
+        "s3_access_key_id",
+        "s3_secret_access_key",
+        mode="before",
+    )
+    @classmethod
+    def _strip_s3_strings(cls, value: str | None) -> str:
+        return str(value).strip() if value is not None else ""
+
     @field_validator("cookie_domain", "s3_public_endpoint_url", mode="before")
     @classmethod
     def _empty_str_to_none(cls, value: str | None) -> str | None:

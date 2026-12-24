@@ -6,6 +6,7 @@ from typing import Protocol
 import boto3
 from botocore.config import Config
 from botocore.exceptions import ClientError
+from botocore.handlers import add_expect_header
 
 from app.config import Settings
 
@@ -53,6 +54,9 @@ class S3StorageService:
             common_kwargs["endpoint_url"] = settings.s3_endpoint_url
 
         self._client = boto3.client(**common_kwargs)
+        # Avoid botocore Expect: 100-continue parsing bug (#3811) on Backblaze B2
+        # when responses omit HTTP/1.1 reason phrases.
+        self._client.meta.events.unregister("before-call.s3", add_expect_header)
 
         if (
             settings.s3_public_endpoint_url
