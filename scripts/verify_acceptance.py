@@ -1,14 +1,25 @@
 #!/usr/bin/env python3
-"""Live end-to-end verification script for all 7 Phase 1 acceptance criteria.
+"""Live end-to-end verification script for Phase 1 / M1 gate acceptance criteria.
+
+Tests:
+1. GET /health -> 200
+2. Register, session persistence (/v1/me), logout, login
+3. CSRF double-submit enforcement (403 without header), invalid upload -> 422, valid upload -> S3 key
+4. 4 concurrent POST /v1/jobs -> queued + visible in paginated GET /v1/jobs
+5. Live SSE stream (GET /v1/jobs/{id}/events) emits initial queued status event
+6. DELETE /v1/jobs/{id} removes both S3 object and DB row
+7. Repo secret prefix check + 20-job enqueue latency p95 < 300 ms
 
 Usage:
-    python scripts/verify_acceptance.py --api-url http://localhost:8000
+    python scripts/verify_acceptance.py --api-url https://api.seudominio.com
 """
 
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import io
+import json
 import math
 from pathlib import Path
 import re
@@ -60,11 +71,11 @@ def run_acceptance(api_url: str) -> None:
     base_url = api_url.rstrip("/")
     repo_root = Path(__file__).resolve().parents[1]
 
-    # 1. /health returns 200
-    with httpx.Client(base_url=base_url, timeout=15.0) as client:
+    with httpx.Client(base_url=base_url, timeout=20.0) as client:
+        # 1. /health returns 200
         r_health = client.get("/health")
         assert r_health.status_code == 200, f"/health failed: {r_health.text}"
-        print("[PASS 1/7] GET /health -> 200 OK")
+        print("[PASS 1/8] GET /health -> 200 OK")
 
         # 2. Register, session persistence, logout, login
         email = f"accept-{uuid.uuid4().hex[:8]}@example.com"
@@ -93,9 +104,17 @@ def run_acceptance(api_url: str) -> None:
         assert client.get("/v1/me").status_code == 200
         csrf = client.cookies.get("vidmotion_csrf")
         assert csrf, "CSRF cookie missing after login"
-        print("[PASS 2/7] Register, login, logout, and session persistence")
+        print("[PASS 2/8] Register, login, logout, and session persistence")
 
-        # 3. Valid upload stored in bucket; invalid upload -> 422
+        # 3. CSRF enforcement (403), invalid upload (422), valid upload (201)
+        r_no_csrf = client.post(
+            "/v1/uploads",
+            files={"file": ("no-csrf.jpg", make_test_jpeg(), "image/jpeg")},
+        )
+        assert r_no_csrf.status_code == 403, (
+            f"expected 403 without CSRF header, got {r_no_csrf.status_code}"
+        )
+
         r_bad = client.post(
             "/v1/uploads",
             headers={"X-CSRF-Token": csrf},
@@ -110,47 +129,95 @@ def run_acceptance(api_url: str) -> None:
         )
         assert r_up.status_code == 201, f"upload failed: {r_up.text}"
         source_key = r_up.json()["key"]
-        print(f"[PASS 3/7] Upload stored ({source_key}); invalid upload returned 422")
-
-        # 4. POST /v1/jobs creates queued job; paginated list shows it
-        r_job = client.post(
-            "/v1/jobs",
-            headers={"X-CSRF-Token": csrf},
-            json={"source_key": source_key},
+        print(
+            f"[PASS 3/8] CSRF 403 enforced; invalid upload 422; valid upload stored ({source_key})"
         )
-        assert r_job.status_code == 201, f"job create failed: {r_job.text}"
-        job_id = r_job.json()["job_id"]
+
+        # 4. 4 simultaneous jobs + paginated list verification
+        cookies_snapshot = dict(client.cookies)
+
+        def _create_one_job(_: int) -> str:
+            with httpx.Client(
+                base_url=base_url,
+                cookies=cookies_snapshot,
+                timeout=20.0,
+            ) as worker_client:
+                resp = worker_client.post(
+                    "/v1/jobs",
+                    headers={"X-CSRF-Token": csrf},
+                    json={"source_key": source_key},
+                )
+                assert resp.status_code == 201, f"job create failed: {resp.text}"
+                return str(resp.json()["job_id"])
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            concurrent_job_ids = list(pool.map(_create_one_job, range(4)))
 
         r_list = client.get("/v1/jobs?page=1&limit=10")
         assert r_list.status_code == 200
         items = r_list.json()["items"]
-        matched = [i for i in items if i["id"] == job_id]
-        assert matched and matched[0]["status"] == "queued"
-        source_url = matched[0]["source_url"]
-        print(f"[PASS 4/7] Job {job_id} queued and visible in paginated list")
+        items_by_id = {item["id"]: item for item in items}
+        for jid in concurrent_job_ids:
+            assert jid in items_by_id and items_by_id[jid]["status"] == "queued"
+        job_id = concurrent_job_ids[0]
+        print(
+            f"[PASS 4/8] 4 concurrent jobs queued and visible in paginated list ({job_id})"
+        )
 
-        # 5. DELETE /v1/jobs/{id} deletes both S3 object and DB row
+        # 5. Live SSE stream emits initial queued status event
+        first_sse_payload: dict | None = None
+        with client.stream("GET", f"/v1/jobs/{job_id}/events", timeout=10.0) as sse:
+            assert sse.status_code == 200, f"SSE failed: {sse.status_code}"
+            assert sse.headers.get("content-type", "").startswith("text/event-stream")
+            for line in sse.iter_lines():
+                if line.startswith("data: "):
+                    first_sse_payload = json.loads(line[len("data: ") :])
+                    break
+        assert first_sse_payload is not None
+        assert first_sse_payload["job_id"] == job_id
+        assert first_sse_payload["status"] == "queued"
+        print("[PASS 5/8] SSE /v1/jobs/{id}/events emitted queued status event")
+
+        # 6. DELETE /v1/jobs/{id} removes both S3 object and DB row
+        # Upload a dedicated single-reference photo+job so DELETE must also purge S3 object.
+        r_up_del = client.post(
+            "/v1/uploads",
+            headers={"X-CSRF-Token": csrf},
+            files={"file": ("to-delete.jpg", make_test_jpeg(), "image/jpeg")},
+        )
+        assert r_up_del.status_code == 201
+        del_key = r_up_del.json()["key"]
+
+        r_job_del = client.post(
+            "/v1/jobs",
+            headers={"X-CSRF-Token": csrf},
+            json={"source_key": del_key},
+        )
+        assert r_job_del.status_code == 201
+        del_job_id = r_job_del.json()["job_id"]
+
+        source_url = client.get(f"/v1/jobs/{del_job_id}").json()["source_url"]
         r_del = client.delete(
-            f"/v1/jobs/{job_id}",
+            f"/v1/jobs/{del_job_id}",
             headers={"X-CSRF-Token": csrf},
         )
         assert r_del.status_code == 204, f"delete failed: {r_del.text}"
-        assert client.get(f"/v1/jobs/{job_id}").status_code == 404
-        r_obj = httpx.get(source_url, timeout=10.0)
+        assert client.get(f"/v1/jobs/{del_job_id}").status_code == 404
+        r_obj = httpx.get(source_url, timeout=15.0)
         assert r_obj.status_code in (403, 404), (
             f"Expected deleted object (404/403), got {r_obj.status_code}"
         )
-        print("[PASS 5/7] DELETE /v1/jobs/{id} removed both object and database row")
+        print("[PASS 6/8] DELETE /v1/jobs/{id} removed both S3 object and database row")
 
-    # 6. Secret prefix check
+    # 7. Secret prefix check
     check_no_forbidden_prefix(repo_root)
-    print("[PASS 6/7] Repository clean of leaked secret prefixes")
+    print("[PASS 7/8] Repository clean of leaked secret prefixes")
 
-    # 7. Enqueue p95 < 300 ms across 20 jobs (5 users x 4 jobs to stay within 5/hr/user)
+    # 8. Enqueue p95 < 300 ms across 20 jobs (5 users x 4 jobs to stay within 5/hr/user)
     sample_jpg = make_test_jpeg(512, 512)
     latencies_ms: list[float] = []
     for idx in range(5):
-        with httpx.Client(base_url=base_url, timeout=15.0) as bench_client:
+        with httpx.Client(base_url=base_url, timeout=20.0) as bench_client:
             bench_email = f"bench-{idx}-{uuid.uuid4().hex[:8]}@example.com"
             r_reg = bench_client.post(
                 "/v1/auth/register",
@@ -183,11 +250,11 @@ def run_acceptance(api_url: str) -> None:
     p50 = sorted_ms[len(sorted_ms) // 2]
     p95 = sorted_ms[max(0, math.ceil(0.95 * len(sorted_ms)) - 1)]
     assert p95 < 300.0, f"p95 {p95:.1f}ms >= 300ms"
-    print(f"[PASS 7/7] 20-job enqueue latency: p50={p50:.1f}ms, p95={p95:.1f}ms (< 300ms)")
+    print(f"[PASS 8/8] 20-job enqueue latency: p50={p50:.1f}ms, p95={p95:.1f}ms (< 300ms)")
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Verify VidMotion Phase 1 acceptance")
+    parser = argparse.ArgumentParser(description="Verify VidMotion Phase 1 / M1 gate")
     parser.add_argument(
         "--api-url",
         default="http://localhost:8000",

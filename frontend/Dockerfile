@@ -9,7 +9,7 @@ COPY package.json package-lock.json* ./
 RUN if [ -f package-lock.json ]; then npm ci; else npm install; fi
 
 # =============================================================================
-# Stage 2: Builder
+# Stage 2: Builder (CPU & heap bounded to protect Postgres on 4 vCPU VPS)
 # =============================================================================
 FROM node:22-alpine AS builder
 WORKDIR /app
@@ -17,8 +17,13 @@ ENV NEXT_TELEMETRY_DISABLED=1
 
 ARG NEXT_PUBLIC_API_URL=http://localhost:8000
 ARG NEXT_PUBLIC_SENTRY_DSN=
-ENV NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL}
-ENV NEXT_PUBLIC_SENTRY_DSN=${NEXT_PUBLIC_SENTRY_DSN}
+ARG NODE_MAX_OLD_SPACE_SIZE=1536
+ARG NEXT_BUILD_CPUS=2
+ENV NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL} \
+    NEXT_PUBLIC_SENTRY_DSN=${NEXT_PUBLIC_SENTRY_DSN} \
+    NODE_OPTIONS="--max-old-space-size=${NODE_MAX_OLD_SPACE_SIZE}" \
+    NEXT_BUILD_CPUS=${NEXT_BUILD_CPUS} \
+    UV_THREADPOOL_SIZE=2
 
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .

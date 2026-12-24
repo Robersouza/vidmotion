@@ -68,47 +68,48 @@ def test_settings_builds_safe_urls_for_special_coolify_passwords() -> None:
 
 def test_docker_compose_coolify_topology_and_memory_limits() -> None:
     repo_root = Path(__file__).resolve().parents[2]
-    compose = yaml.safe_load(
-        (repo_root / "docker-compose.yml").read_text(encoding="utf-8")
-    )
-    services = compose["services"]
+    for filename in ("docker-compose.yml", "docker-compose.ghcr.yml"):
+        compose = yaml.safe_load(
+            (repo_root / filename).read_text(encoding="utf-8")
+        )
+        services = compose["services"]
 
-    # Coolify controls stack project naming; no hardcoded top-level `name`.
-    assert "name" not in compose
+        # Coolify controls stack project naming; no hardcoded top-level `name`.
+        assert "name" not in compose
 
-    assert set(services.keys()) == {"web", "api", "worker", "postgres", "redis"}
+        assert set(services.keys()) == {"web", "api", "worker", "postgres", "redis"}
 
-    assert set(services["web"]["networks"]) == {"frontend"}
-    assert set(services["api"]["networks"]) == {"frontend", "backend"}
-    assert set(services["worker"]["networks"]) == {"backend"}
-    assert set(services["postgres"]["networks"]) == {"backend"}
-    assert set(services["redis"]["networks"]) == {"backend"}
+        assert set(services["web"]["networks"]) == {"frontend"}
+        assert set(services["api"]["networks"]) == {"frontend", "backend"}
+        assert set(services["worker"]["networks"]) == {"backend"}
+        assert set(services["postgres"]["networks"]) == {"backend"}
+        assert set(services["redis"]["networks"]) == {"backend"}
 
-    # Production compose uses Coolify Traefik expose + SERVICE_FQDN_* (no host ports).
-    for svc_name, svc_def in services.items():
-        assert "ports" not in svc_def, f"Unexpected host ports on {svc_name}"
+        # Production compose uses Coolify Traefik expose + SERVICE_FQDN_* (no host ports).
+        for svc_name, svc_def in services.items():
+            assert "ports" not in svc_def, f"{filename}: unexpected host ports on {svc_name}"
 
-    assert "SERVICE_FQDN_WEB_3000" in services["web"]["environment"]
-    assert "SERVICE_FQDN_API_8000" in services["api"]["environment"]
-    assert "SERVICE_FQDN_WORKER" not in services["worker"]["environment"]
+        assert "SERVICE_FQDN_WEB_3000" in services["web"]["environment"]
+        assert "SERVICE_FQDN_API_8000" in services["api"]["environment"]
+        assert "SERVICE_FQDN_WORKER" not in services["worker"]["environment"]
 
-    # Exact memory limits required by infra specification.
-    assert services["api"]["deploy"]["resources"]["limits"]["memory"] == "512M"
-    assert services["worker"]["deploy"]["resources"]["limits"]["memory"] == "512M"
-    assert services["postgres"]["deploy"]["resources"]["limits"]["memory"] == "1G"
-    assert services["redis"]["deploy"]["resources"]["limits"]["memory"] == "512M"
+        # Exact memory limits required by infra specification.
+        assert services["api"]["deploy"]["resources"]["limits"]["memory"] == "512M"
+        assert services["worker"]["deploy"]["resources"]["limits"]["memory"] == "512M"
+        assert services["postgres"]["deploy"]["resources"]["limits"]["memory"] == "1G"
+        assert services["redis"]["deploy"]["resources"]["limits"]["memory"] == "512M"
 
-    # Redis maxmemory and eviction policy.
-    redis_cmd = " ".join(services["redis"]["command"])
-    assert "--maxmemory 512mb" in redis_cmd
-    assert "--maxmemory-policy allkeys-lru" in redis_cmd
+        # Redis maxmemory and eviction policy.
+        redis_cmd = " ".join(services["redis"]["command"])
+        assert "--maxmemory 512mb" in redis_cmd
+        assert "--maxmemory-policy allkeys-lru" in redis_cmd
 
-    # Worker entrypoint command.
-    assert services["worker"]["command"] == ["arq", "app.worker.WorkerSettings"]
+        # Worker entrypoint command.
+        assert services["worker"]["command"] == ["arq", "app.worker.WorkerSettings"]
 
-    # Every service defines a healthcheck.
-    for svc_name, svc_def in services.items():
-        assert "healthcheck" in svc_def, f"missing healthcheck on {svc_name}"
+        # Every service defines a healthcheck.
+        for svc_name, svc_def in services.items():
+            assert "healthcheck" in svc_def, f"{filename}: missing healthcheck on {svc_name}"
 
     # Verify local override binds only web and api to localhost.
     override = yaml.safe_load(
