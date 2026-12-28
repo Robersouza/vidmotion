@@ -14,6 +14,7 @@ from app.config import Settings
 SESSION_KEY_PREFIX = "session:"
 UPLOAD_KEY_PREFIX = "upload:"
 JOB_EVENTS_CHANNEL_PREFIX = "job_events:"
+JOB_ANALYSIS_URL_PREFIX = "job_analysis_url:"
 WORKER_HEARTBEAT_KEY = "worker:heartbeat"
 
 
@@ -113,3 +114,31 @@ async def publish_job_event(
 ) -> None:
     channel = f"{JOB_EVENTS_CHANNEL_PREFIX}{job_id}"
     await redis.publish(channel, json.dumps(payload, default=str))
+
+
+async def cache_job_analysis_url(
+    redis: Redis,
+    *,
+    job_id: str,
+    image_url: str,
+    ttl_seconds: int = 3600,
+) -> None:
+    """Cache the presigned analysis URL temporarily in Redis (never logged or persisted in Postgres)."""
+    await redis.set(f"{JOB_ANALYSIS_URL_PREFIX}{job_id}", image_url, ex=ttl_seconds)
+
+
+async def get_cached_job_analysis_url(
+    redis: Redis,
+    *,
+    job_id: str,
+) -> str | None:
+    value = await redis.get(f"{JOB_ANALYSIS_URL_PREFIX}{job_id}")
+    return str(value) if value else None
+
+
+async def clear_cached_job_analysis_url(
+    redis: Redis,
+    *,
+    job_id: str,
+) -> None:
+    await redis.delete(f"{JOB_ANALYSIS_URL_PREFIX}{job_id}")

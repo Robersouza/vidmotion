@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import (
 from app.config import Settings
 from app.main import create_app
 from app.models import Base
+from app.seeds import seed_templates
 
 
 class InMemoryStorageService:
@@ -36,6 +37,9 @@ class InMemoryStorageService:
     ) -> None:
         self.objects[key] = (data, content_type)
 
+    async def get_object(self, *, key: str) -> bytes:
+        return self.objects[key][0]
+
     async def head_object(self, *, key: str) -> bool:
         return key in self.objects
 
@@ -49,6 +53,17 @@ class InMemoryStorageService:
             f"&X-Amz-Expires={self.presigned_ttl_seconds}"
             f"&X-Amz-Signature=testsig"
         )
+
+    def presign_read(self, key: str, ttl: int = 3600) -> str:
+        url = (
+            f"https://s3.test.local/vidmotion-media/{key}"
+            f"?X-Amz-Algorithm=AWS4-HMAC-SHA256"
+            f"&X-Amz-Expires={ttl}"
+            f"&X-Amz-Signature=providerreadsig"
+        )
+        if len(url) >= 4096:
+            raise ValueError("Presigned read URL exceeds 4096 characters")
+        return url
 
 
 class FakeArqPool:
@@ -162,6 +177,8 @@ async def app_env(test_settings: Settings) -> AsyncIterator[dict[str, Any]]:
         expire_on_commit=False,
         autoflush=False,
     )
+    async with session_factory() as seed_session:
+        await seed_templates(seed_session)
     fake_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
     storage = InMemoryStorageService(
         presigned_ttl_seconds=test_settings.s3_presigned_url_ttl_seconds

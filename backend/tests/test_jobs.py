@@ -35,7 +35,7 @@ async def test_job_lifecycle_pagination_and_delete(
         resp = await client.post(
             "/v1/jobs",
             headers=headers,
-            json={"source_key": key},
+            json={"source_key": key, "consent": True},
         )
         assert resp.status_code == 201, resp.text
         created_ids.append(resp.json()["job_id"])
@@ -107,7 +107,7 @@ async def test_job_idor_protection_and_rate_limit_5_per_hour(
         idor_create = await client_b.post(
             "/v1/jobs",
             headers={"X-CSRF-Token": csrf_b},
-            json={"source_key": key_a},
+            json={"source_key": key_a, "consent": True},
         )
         assert idor_create.status_code == 403
 
@@ -117,7 +117,7 @@ async def test_job_idor_protection_and_rate_limit_5_per_hour(
             resp = await client_a.post(
                 "/v1/jobs",
                 headers={"X-CSRF-Token": csrf_a},
-                json={"source_key": key_a},
+                json={"source_key": key_a, "consent": True},
             )
             assert resp.status_code == 201, resp.text
             job_ids.append(resp.json()["job_id"])
@@ -126,7 +126,7 @@ async def test_job_idor_protection_and_rate_limit_5_per_hour(
         limited = await client_a.post(
             "/v1/jobs",
             headers={"X-CSRF-Token": csrf_a},
-            json={"source_key": key_a},
+            json={"source_key": key_a, "consent": True},
         )
         assert limited.status_code == 429
         assert int(limited.headers["retry-after"]) >= 1
@@ -151,7 +151,7 @@ async def test_job_sse_streams_initial_and_live_events(
     create_resp = await client.post(
         "/v1/jobs",
         headers={"X-CSRF-Token": csrf},
-        json={"source_key": key},
+        json={"source_key": key, "consent": True},
     )
     job_id = create_resp.json()["job_id"]
 

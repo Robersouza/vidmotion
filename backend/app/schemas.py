@@ -7,7 +7,15 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
-JobStatus = Literal["queued", "running", "needs_review", "ready", "failed"]
+JobStatus = Literal[
+    "queued",
+    "running",
+    "needs_person_choice",
+    "needs_review",
+    "ready",
+    "failed",
+]
+JobMode = Literal["template", "manual"]
 
 SOURCE_KEY_PATTERN = re.compile(
     r"^uploads/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/"
@@ -56,10 +64,31 @@ class UploadResponse(BaseModel):
     key: str
 
 
+class TemplateItem(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    slug: str
+    name_pt: str
+    duration_s: int
+    credit_cost: int
+
+
+class DetectedPerson(BaseModel):
+    id: str
+    bbox: list[float]
+    age: float | None = None
+    gender: str = ""
+
+
 class JobCreateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     source_key: str = Field(min_length=1, max_length=512)
+    mode: JobMode = "template"
+    template_id: int | None = None
+    user_prompt: str | None = Field(default=None, max_length=600)
+    consent: bool
 
     @field_validator("source_key", mode="after")
     @classmethod
@@ -69,9 +98,39 @@ class JobCreateRequest(BaseModel):
             raise ValueError("Invalid source_key format")
         return cleaned
 
+    @field_validator("consent", mode="after")
+    @classmethod
+    def _require_consent_true(cls, value: bool) -> bool:
+        if value is not True:
+            raise ValueError("Consent must be explicitly confirmed (consent=true).")
+        return value
+
 
 class JobCreateResponse(BaseModel):
     job_id: UUID
+    status: JobStatus = "queued"
+    error_code: str | None = None
+    persons: list[DetectedPerson] | None = None
+
+
+class JobSelectPersonRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    person_id: str = Field(min_length=1, max_length=128)
+
+    @field_validator("person_id", mode="after")
+    @classmethod
+    def _strip_person_id(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("person_id cannot be blank")
+        return cleaned
+
+
+class JobSelectPersonResponse(BaseModel):
+    job_id: UUID
+    status: JobStatus
+    person_id: str
 
 
 class JobItem(BaseModel):
@@ -80,6 +139,14 @@ class JobItem(BaseModel):
     id: UUID
     source_key: str
     source_url: str
+    mode: JobMode = "template"
+    template_id: int | None = None
+    current_step: str = "uploaded"
+    source_faces: int = 1
+    person_id: str | None = None
+    estimated_age: float | None = None
+    consent_at: datetime | None = None
+    result_frame_url: str | None = None
     status: JobStatus
     error_code: str | None = None
     created_at: datetime

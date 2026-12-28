@@ -147,5 +147,23 @@ async def validate_and_strip_image(
     )
 
 
+async def strip_exif_from_bytes(
+    raw_bytes: bytes,
+    *,
+    max_bytes: int = 20 * 1024 * 1024,
+) -> ValidatedImage:
+    """Validate and strip EXIF/metadata from provider-returned image bytes in memory."""
+    return await asyncio.to_thread(
+        _validate_and_strip_sync,
+        raw_bytes,
+        max_bytes=max_bytes,
+        min_dimension_px=1,
+    )
+
+
 def build_object_key(*, user_id: uuid.UUID, ext: str) -> str:
     return f"uploads/{user_id}/{uuid.uuid4()}.{ext}"
+
+
+def build_output_frame_key(*, user_id: uuid.UUID, job_id: uuid.UUID, ext: str) -> str:
+    return f"out/{user_id}/{job_id}/frame.{ext}"

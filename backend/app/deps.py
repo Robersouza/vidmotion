@@ -38,6 +38,10 @@ def get_storage(request: Request) -> StorageProtocol:
     return request.app.state.storage
 
 
+def get_deepstrip(request: Request) -> Any | None:
+    return getattr(request.app.state, "deepstrip", None)
+
+
 def require_csrf(
     request: Request,
     settings: Settings = Depends(get_app_settings),

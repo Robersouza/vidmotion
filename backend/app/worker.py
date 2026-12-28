@@ -9,7 +9,10 @@ from typing import Any
 from arq import cron
 
 from app.config import get_settings
+from app.db import create_engine_and_sessionmaker
 from app.logging_config import configure_logging
+from app.pipeline import advance
+from app.providers.deepstrip import DeepStripClient
 from app.redis_client import (
     WORKER_HEARTBEAT_KEY,
     build_arq_redis_settings,
@@ -17,6 +20,7 @@ from app.redis_client import (
     publish_job_event,
 )
 from app.sentry_config import init_sentry
+from app.storage import S3StorageService
 
 logger = logging.getLogger(__name__)
 
@@ -43,9 +47,20 @@ async def startup(ctx: dict[str, Any]) -> None:
     configure_logging(level=settings.log_level, service_name="worker")
     init_sentry(settings, enable_arq=True)
 
+    engine, session_factory = create_engine_and_sessionmaker(settings)
     redis_client = create_redis_client(settings)
+    storage = S3StorageService(settings)
+
     ctx["settings"] = settings
+    ctx["db_engine"] = engine
+    ctx["session_factory"] = session_factory
     ctx["app_redis"] = redis_client
+    ctx["storage"] = storage
+    if settings.deepstrip_key:
+        ctx["deepstrip"] = DeepStripClient(
+            api_key=settings.deepstrip_key,
+            base_url=settings.deepstrip_base_url,
+        )
 
     ffmpeg_version = _check_ffmpeg_version()
     await redis_client.set(
@@ -66,6 +81,9 @@ async def shutdown(ctx: dict[str, Any]) -> None:
     redis_client = ctx.get("app_redis")
     if redis_client is not None:
         await redis_client.aclose()
+    engine = ctx.get("db_engine")
+    if engine is not None:
+        await engine.dispose()
     logger.info("arq worker stopped")
 
 
@@ -80,17 +98,36 @@ async def worker_heartbeat(ctx: dict[str, Any]) -> None:
 
 
 async def process_job(ctx: dict[str, Any], job_id: str) -> dict[str, Any]:
-    """Phase 1 handler: acknowledges queued job without generating media.
+    """Process a queued job through M2a pipeline (`edit_frame`).
 
-    In Phase 1 the job remains in status 'queued' in PostgreSQL.
+    When DB/storage/DeepStrip are not wired in `ctx` (e.g. Phase 1 smoke call),
+    keeps the Phase 1 acknowledge behavior cleanly.
     """
+    session_factory = ctx.get("session_factory")
+    storage = ctx.get("storage")
+    deepstrip = ctx.get("deepstrip")
+    redis_client = ctx.get("app_redis")
+    settings = ctx.get("settings")
+
+    if session_factory is not None and storage is not None and deepstrip is not None:
+        read_ttl = (
+            settings.s3_provider_read_ttl_seconds if settings is not None else 3600
+        )
+        return await advance(
+            job_id,
+            session_factory=session_factory,
+            storage=storage,
+            redis=redis_client,
+            deepstrip=deepstrip,
+            read_ttl=read_ttl,
+        )
+
     now_iso = datetime.now(timezone.utc).isoformat()
     logger.info(
         "Phase 1 job acknowledged (kept queued)",
         extra={"job_id": job_id, "status": "queued", "phase": 1},
     )
 
-    redis_client = ctx.get("app_redis")
     if redis_client is not None:
         try:
             await publish_job_event(
@@ -119,5 +156,5 @@ class WorkerSettings:
     on_shutdown = shutdown
     redis_settings = build_arq_redis_settings(get_settings())
     max_jobs = 4
-    job_timeout = 300
+    job_timeout = 900
     keep_result = 3600

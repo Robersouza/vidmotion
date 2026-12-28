@@ -5,11 +5,15 @@ from typing import Any
 import uuid
 
 from sqlalchemy import (
+    BigInteger,
+    Boolean,
     CheckConstraint,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     Integer,
+    JSON,
     String,
     Text,
     Uuid,
@@ -17,6 +21,7 @@ from sqlalchemy import (
     func,
     text,
 )
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.engine import Dialect
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 from sqlalchemy.types import TypeDecorator, UserDefinedType
@@ -44,6 +49,10 @@ class CIText(TypeDecorator[str]):
         if value is None:
             return None
         return value.strip().lower()
+
+
+JSONBCompat = JSON().with_variant(postgresql.JSONB(astext_type=Text()), "postgresql")
+BigIntPK = BigInteger().with_variant(Integer(), "sqlite")
 
 
 class Base(DeclarativeBase):
@@ -88,16 +97,70 @@ class User(Base):
         cascade="all, delete-orphan",
         passive_deletes=True,
     )
+    credit_entries: Mapped[list[CreditLedger]] = relationship(
+        back_populates="user",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+
+
+class Template(Base):
+    __tablename__ = "templates"
+    __table_args__ = (
+        CheckConstraint(
+            "duration_s between 3 and 10",
+            name="templates_duration_s_check",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    slug: Mapped[str] = mapped_column(Text, unique=True, nullable=False)
+    name_pt: Mapped[str] = mapped_column(Text, nullable=False)
+    prompt_base: Mapped[str] = mapped_column(Text, nullable=False)
+    negative_prompt: Mapped[str] = mapped_column(Text, nullable=False)
+    reference_video_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    duration_s: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=5,
+        server_default=text("5"),
+    )
+    credit_cost: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=10,
+        server_default=text("10"),
+    )
+    audio_bed_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    is_active: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=True,
+        server_default=text("true"),
+    )
+
+    jobs: Mapped[list[Job]] = relationship(back_populates="template")
 
 
 class Job(Base):
     __tablename__ = "jobs"
     __table_args__ = (
         CheckConstraint(
-            "status in ('queued','running','needs_review','ready','failed')",
+            "mode in ('template','manual')",
+            name="jobs_mode_check",
+        ),
+        CheckConstraint(
+            "status in ('queued','running','needs_person_choice','needs_review','ready','failed')",
             name="jobs_status_check",
         ),
         Index("jobs_user_created_idx", "user_id", desc("created_at")),
+        Index(
+            "jobs_active_status_idx",
+            "status",
+            postgresql_where=text(
+                "status in ('queued','running','needs_review','needs_person_choice')"
+            ),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -111,7 +174,54 @@ class Job(Base):
         ForeignKey("users.id", ondelete="CASCADE"),
         nullable=False,
     )
+    mode: Mapped[str] = mapped_column(
+        Text,
+        nullable=False,
+        default="template",
+        server_default=text("'template'"),
+    )
+    template_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("templates.id"),
+        nullable=True,
+    )
+    user_prompt: Mapped[str | None] = mapped_column(Text, nullable=True)
     source_key: Mapped[str] = mapped_column(Text, nullable=False)
+    source_faces: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=1,
+        server_default=text("1"),
+    )
+    person_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    body_desc: Mapped[str | None] = mapped_column(Text, nullable=True)
+    estimated_age: Mapped[float | None] = mapped_column(Float, nullable=True)
+    consent_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    credits_held: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+        server_default=text("0"),
+    )
+    result_frame_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    result_video_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    current_step: Mapped[str] = mapped_column(
+        Text,
+        nullable=False,
+        default="uploaded",
+        server_default=text("'uploaded'"),
+    )
+    steps: Mapped[dict[str, Any]] = mapped_column(
+        JSONBCompat,
+        nullable=False,
+        default=dict,
+        server_default=text("'{}'"),
+    )
+    video_seed: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    compiled_prompt: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(
         Text,
         nullable=False,
@@ -131,3 +241,30 @@ class Job(Base):
     )
 
     user: Mapped[User] = relationship(back_populates="jobs")
+    template: Mapped[Template | None] = relationship(back_populates="jobs")
+
+
+class CreditLedger(Base):
+    __tablename__ = "credit_ledger"
+
+    id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    job_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("jobs.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    delta: Mapped[int] = mapped_column(Integer, nullable=False)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+        server_default=func.now(),
+    )
+
+    user: Mapped[User] = relationship(back_populates="credit_entries")

@@ -20,11 +20,15 @@ class StorageProtocol(Protocol):
         content_type: str,
     ) -> None: ...
 
+    async def get_object(self, *, key: str) -> bytes: ...
+
     async def head_object(self, *, key: str) -> bool: ...
 
     async def delete_object(self, *, key: str) -> None: ...
 
     def generate_presigned_get_url(self, *, key: str) -> str: ...
+
+    def presign_read(self, key: str, ttl: int = 3600) -> str: ...
 
 
 class S3StorageService:
@@ -76,6 +80,14 @@ class S3StorageService:
             ContentType=content_type,
         )
 
+    def _get_sync(self, key: str) -> bytes:
+        resp = self._client.get_object(Bucket=self.bucket, Key=key)
+        body = resp["Body"]
+        try:
+            return bytes(body.read())
+        finally:
+            body.close()
+
     def _head_sync(self, key: str) -> bool:
         try:
             self._client.head_object(Bucket=self.bucket, Key=key)
@@ -110,6 +122,9 @@ class S3StorageService:
     ) -> None:
         await asyncio.to_thread(self._put_sync, key, data, content_type)
 
+    async def get_object(self, *, key: str) -> bytes:
+        return await asyncio.to_thread(self._get_sync, key)
+
     async def head_object(self, *, key: str) -> bool:
         return await asyncio.to_thread(self._head_sync, key)
 
@@ -117,6 +132,7 @@ class S3StorageService:
         await asyncio.to_thread(self._delete_sync, key)
 
     def generate_presigned_get_url(self, *, key: str) -> str:
+        """Short-lived user download presigned GET URL (default 15 min)."""
         return str(
             self._public_client.generate_presigned_url(
                 ClientMethod="get_object",
@@ -124,3 +140,21 @@ class S3StorageService:
                 ExpiresIn=self.presigned_ttl_seconds,
             )
         )
+
+    def presign_read(self, key: str, ttl: int = 3600) -> str:
+        """Direct bucket presigned GET URL for external providers (default 1h).
+
+        Separate from user download signing. Never log the returned URL.
+        """
+        url = str(
+            self._public_client.generate_presigned_url(
+                ClientMethod="get_object",
+                Params={"Bucket": self.bucket, "Key": key},
+                ExpiresIn=ttl,
+            )
+        )
+        if len(url) >= 4096:
+            raise ValueError(
+                f"Presigned read URL exceeds 4096-character limit ({len(url)} chars)."
+            )
+        return url

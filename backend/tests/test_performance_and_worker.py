@@ -75,7 +75,7 @@ async def test_enqueue_p95_under_300ms_for_20_jobs(app_env: dict) -> None:
                 job_resp = await client.post(
                     "/v1/jobs",
                     headers={"X-CSRF-Token": csrf},
-                    json={"source_key": source_key},
+                    json={"source_key": source_key, "consent": True},
                 )
                 elapsed_ms = (time.perf_counter() - started) * 1000.0
                 assert job_resp.status_code == 201, job_resp.text

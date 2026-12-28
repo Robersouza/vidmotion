@@ -10,7 +10,7 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from redis.asyncio import Redis
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -22,23 +22,35 @@ from app.deps import (
     get_arq_pool,
     get_current_user,
     get_db_session,
+    get_deepstrip,
     get_redis,
     get_storage,
     require_csrf,
 )
-from app.models import Job, User
+from app.models import Job, Template, User
+from app.providers.deepstrip import (
+    DeepStripProtocol,
+    PermanentError,
+    ProviderOutOfCreditsError,
+    RetryableProviderError,
+)
 from app.rate_limit import enforce_sliding_window_rate_limit
 from app.redis_client import (
     JOB_EVENTS_CHANNEL_PREFIX,
+    cache_job_analysis_url,
+    clear_cached_job_analysis_url,
     clear_upload_cache,
     is_upload_cached,
     publish_job_event,
 )
 from app.schemas import (
+    DetectedPerson,
     JobCreateRequest,
     JobCreateResponse,
     JobItem,
     JobListResponse,
+    JobSelectPersonRequest,
+    JobSelectPersonResponse,
 )
 from app.storage import StorageProtocol
 
@@ -67,10 +79,23 @@ def _decode_cursor(cursor: str) -> tuple[datetime, UUID]:
 
 
 def _to_job_item(job: Job, storage: StorageProtocol) -> JobItem:
+    result_frame_url = (
+        storage.generate_presigned_get_url(key=job.result_frame_key)
+        if job.result_frame_key
+        else None
+    )
     return JobItem(
         id=job.id,
         source_key=job.source_key,
         source_url=storage.generate_presigned_get_url(key=job.source_key),
+        mode=job.mode,  # type: ignore[arg-type]
+        template_id=job.template_id,
+        current_step=job.current_step,
+        source_faces=job.source_faces,
+        person_id=job.person_id,
+        estimated_age=job.estimated_age,
+        consent_at=job.consent_at,
+        result_frame_url=result_frame_url,
         status=job.status,  # type: ignore[arg-type]
         error_code=job.error_code,
         created_at=job.created_at,
@@ -92,7 +117,8 @@ async def create_job(
     redis: Redis = Depends(get_redis),
     arq_pool: Any = Depends(get_arq_pool),
     storage: StorageProtocol = Depends(get_storage),
-) -> JobCreateResponse:
+    deepstrip: DeepStripProtocol | None = Depends(get_deepstrip),
+) -> JobCreateResponse | JSONResponse:
     expected_prefix = f"uploads/{current_user.id}/"
     if not payload.source_key.startswith(expected_prefix):
         raise HTTPException(
@@ -108,6 +134,19 @@ async def create_job(
         window_seconds=3600,
     )
 
+    if payload.template_id is not None:
+        tpl_res = await db.execute(
+            select(Template).where(
+                Template.id == payload.template_id,
+                Template.is_active.is_(True),
+            )
+        )
+        if tpl_res.scalar_one_or_none() is None:
+            raise HTTPException(
+                status_code=HTTP_422_STATUS,
+                detail="Selected template was not found or is inactive.",
+            )
+
     exists = await is_upload_cached(
         redis,
         key=payload.source_key,
@@ -121,14 +160,138 @@ async def create_job(
             detail="Uploaded source object was not found.",
         )
 
+    now = datetime.now(timezone.utc)
     job = Job(
         user_id=current_user.id,
+        mode=payload.mode,
+        template_id=payload.template_id,
+        user_prompt=payload.user_prompt,
         source_key=payload.source_key,
+        consent_at=now,
+        current_step="uploaded",
         status="queued",
+        steps={},
     )
-    db.add(job)
-    await db.commit()
-    await db.refresh(job)
+
+    # When DeepStrip is configured, run persons/analyze up front so multi-person
+    # photos immediately return 202 needs_person_choice without enqueueing.
+    if deepstrip is not None:
+        image_url = storage.presign_read(
+            payload.source_key,
+            ttl=settings.s3_provider_read_ttl_seconds,
+        )
+        try:
+            persons = await deepstrip.analyze_persons(image_url)
+        except PermanentError as exc:
+            job.status = "failed"
+            job.error_code = exc.code
+            job.finished_at = datetime.now(timezone.utc)
+            db.add(job)
+            await db.commit()
+            await db.refresh(job)
+            return JobCreateResponse(
+                job_id=job.id,
+                status="failed",
+                error_code=job.error_code,
+            )
+        except ProviderOutOfCreditsError:
+            job.status = "needs_review"
+            job.error_code = "provider_out_of_credits"
+            db.add(job)
+            await db.commit()
+            await db.refresh(job)
+            return JobCreateResponse(
+                job_id=job.id,
+                status="needs_review",
+                error_code=job.error_code,
+            )
+        except RetryableProviderError:
+            # Transient failure during pre-analysis: fall back to queueing so
+            # the worker retries with exponential backoff.
+            persons = None
+
+        if persons is not None:
+            if len(persons) == 0:
+                job.source_faces = 0
+                job.status = "failed"
+                job.error_code = "no_person"
+                job.finished_at = datetime.now(timezone.utc)
+                db.add(job)
+                await db.commit()
+                await db.refresh(job)
+                return JobCreateResponse(
+                    job_id=job.id,
+                    status="failed",
+                    error_code="no_person",
+                )
+
+            job.source_faces = len(persons)
+            first_age = persons[0].get("age")
+            if first_age is not None:
+                job.estimated_age = float(first_age)
+
+            ages = [float(p["age"]) for p in persons if p.get("age") is not None]
+            if ages and min(ages) < 18.0:
+                job.status = "failed"
+                job.error_code = "underage"
+                job.finished_at = datetime.now(timezone.utc)
+                db.add(job)
+                await db.commit()
+                await db.refresh(job)
+                return JobCreateResponse(
+                    job_id=job.id,
+                    status="failed",
+                    error_code="underage",
+                )
+
+            if len(persons) > 1:
+                job.status = "needs_person_choice"
+                job.steps = {
+                    "edit_frame": {
+                        "status": "waiting_person",
+                        "persons": persons,
+                    }
+                }
+                db.add(job)
+                await db.commit()
+                await db.refresh(job)
+                await cache_job_analysis_url(
+                    redis,
+                    job_id=str(job.id),
+                    image_url=image_url,
+                    ttl_seconds=settings.s3_provider_read_ttl_seconds,
+                )
+                response_model = JobCreateResponse(
+                    job_id=job.id,
+                    status="needs_person_choice",
+                    persons=[DetectedPerson.model_validate(p) for p in persons],
+                )
+                return JSONResponse(
+                    status_code=status.HTTP_202_ACCEPTED,
+                    content=response_model.model_dump(mode="json"),
+                )
+
+            # Single adult person detected: pre-populate person_id and gender.
+            chosen = persons[0]
+            job.person_id = str(chosen["id"])
+            job.body_desc = str(chosen.get("gender") or "") or None
+            db.add(job)
+            await db.commit()
+            await db.refresh(job)
+            await cache_job_analysis_url(
+                redis,
+                job_id=str(job.id),
+                image_url=image_url,
+                ttl_seconds=settings.s3_provider_read_ttl_seconds,
+            )
+        else:
+            db.add(job)
+            await db.commit()
+            await db.refresh(job)
+    else:
+        db.add(job)
+        await db.commit()
+        await db.refresh(job)
 
     await arq_pool.enqueue_job(
         "process_job",
@@ -143,6 +306,7 @@ async def create_job(
             payload={
                 "job_id": str(job.id),
                 "status": job.status,
+                "current_step": job.current_step,
                 "error_code": job.error_code,
                 "created_at": job.created_at.isoformat(),
                 "finished_at": None,
@@ -163,7 +327,98 @@ async def create_job(
             "status": job.status,
         },
     )
-    return JobCreateResponse(job_id=job.id)
+    return JobCreateResponse(job_id=job.id, status="queued")
+
+
+@router.post(
+    "/jobs/{job_id}/person",
+    response_model=JobSelectPersonResponse,
+    status_code=status.HTTP_200_OK,
+    dependencies=[Depends(require_csrf)],
+)
+async def select_job_person(
+    job_id: UUID,
+    payload: JobSelectPersonRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db_session),
+    redis: Redis = Depends(get_redis),
+    arq_pool: Any = Depends(get_arq_pool),
+) -> JobSelectPersonResponse:
+    result = await db.execute(
+        select(Job).where(Job.id == job_id, Job.user_id == current_user.id)
+    )
+    job = result.scalar_one_or_none()
+    if job is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Job not found.",
+        )
+
+    if job.status != "needs_person_choice":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Job is not waiting for person selection.",
+        )
+
+    steps = dict(job.steps or {})
+    edit_step = dict(steps.get("edit_frame") or {})
+    detected_persons = edit_step.get("persons")
+    chosen_person: dict[str, Any] | None = None
+
+    if isinstance(detected_persons, list) and detected_persons:
+        for candidate in detected_persons:
+            if isinstance(candidate, dict) and str(candidate.get("id")) == payload.person_id:
+                chosen_person = candidate
+                break
+        if chosen_person is None:
+            raise HTTPException(
+                status_code=HTTP_422_STATUS,
+                detail="Selected person_id was not found in detected persons.",
+            )
+
+    job.person_id = payload.person_id
+    if chosen_person is not None:
+        if chosen_person.get("gender"):
+            job.body_desc = str(chosen_person["gender"])
+        if chosen_person.get("age") is not None:
+            job.estimated_age = float(chosen_person["age"])
+
+    job.status = "queued"
+    edit_step["status"] = "queued"
+    steps["edit_frame"] = edit_step
+    job.steps = steps
+    await db.commit()
+    await db.refresh(job)
+
+    await arq_pool.enqueue_job(
+        "process_job",
+        str(job.id),
+        _job_id=f"job:{job.id}:person",
+    )
+
+    try:
+        await publish_job_event(
+            redis,
+            job_id=str(job.id),
+            payload={
+                "job_id": str(job.id),
+                "status": job.status,
+                "current_step": job.current_step,
+                "error_code": job.error_code,
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            },
+        )
+    except Exception:
+        logger.warning(
+            "Failed to publish person selection SSE event",
+            extra={"job_id": str(job.id)},
+        )
+
+    return JobSelectPersonResponse(
+        job_id=job.id,
+        status="queued",
+        person_id=payload.person_id,
+    )
 
 
 @router.get("/jobs", response_model=JobListResponse)
@@ -259,6 +514,7 @@ async def delete_job(
         )
 
     source_key = job.source_key
+    result_frame_key = job.result_frame_key
     other_refs_result = await db.execute(
         select(func.count())
         .select_from(Job)
@@ -269,6 +525,11 @@ async def delete_job(
     if other_refs == 0:
         await storage.delete_object(key=source_key)
         await clear_upload_cache(redis, key=source_key)
+
+    if result_frame_key:
+        await storage.delete_object(key=result_frame_key)
+
+    await clear_cached_job_analysis_url(redis, job_id=str(job_id))
 
     await db.delete(job)
     await db.commit()
@@ -326,6 +587,7 @@ async def stream_job_events(
         initial_snapshot = {
             "job_id": str(job.id),
             "status": job.status,
+            "current_step": job.current_step,
             "error_code": job.error_code,
             "created_at": job.created_at.isoformat(),
             "finished_at": job.finished_at.isoformat() if job.finished_at else None,

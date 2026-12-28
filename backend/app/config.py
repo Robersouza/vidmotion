@@ -62,7 +62,14 @@ class Settings(BaseSettings):
     s3_access_key_id: str = ""
     s3_secret_access_key: str = ""
     s3_presigned_url_ttl_seconds: int = Field(default=900, ge=60, le=3600)
+    s3_provider_read_ttl_seconds: int = Field(default=3600, ge=60, le=86400)
     s3_addressing_style: Literal["auto", "path", "virtual"] = "path"
+
+    # External inference providers (M2)
+    deepstrip_key: str = ""
+    deepstrip_base_url: str = "https://deepstrip.com"
+    fal_key: str = ""
+    video_provider: str = "fal"
 
     # Upload limits
     upload_max_bytes: int = Field(default=12 * 1024 * 1024, ge=1024)
@@ -82,6 +89,10 @@ class Settings(BaseSettings):
         "s3_bucket",
         "s3_access_key_id",
         "s3_secret_access_key",
+        "deepstrip_key",
+        "deepstrip_base_url",
+        "fal_key",
+        "video_provider",
         mode="before",
     )
     @classmethod

@@ -16,8 +16,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.config import Settings, get_settings
 from app.db import create_engine_and_sessionmaker
 from app.logging_config import configure_logging, request_id_ctx
+from app.providers.deepstrip import DeepStripClient, DeepStripProtocol
 from app.redis_client import create_arq_pool, create_redis_client
-from app.routers import auth, health, jobs, uploads
+from app.routers import auth, health, jobs, templates, uploads
 from app.sentry_config import init_sentry
 from app.storage import S3StorageService, StorageProtocol
 
@@ -31,6 +32,7 @@ def create_app(
     redis: Redis | None = None,
     arq_pool: Any | None = None,
     storage: StorageProtocol | None = None,
+    deepstrip: DeepStripProtocol | None = None,
 ) -> FastAPI:
     app_settings = settings or get_settings()
     configure_logging(
@@ -69,6 +71,16 @@ def create_app(
             application.state.storage = storage
         else:
             application.state.storage = S3StorageService(app_settings)
+
+        if deepstrip is not None:
+            application.state.deepstrip = deepstrip
+        elif app_settings.deepstrip_key:
+            application.state.deepstrip = DeepStripClient(
+                api_key=app_settings.deepstrip_key,
+                base_url=app_settings.deepstrip_base_url,
+            )
+        else:
+            application.state.deepstrip = None
 
         logger.info(
             "API application ready",
@@ -150,6 +162,7 @@ def create_app(
     application.include_router(health.router)
     application.include_router(auth.router)
     application.include_router(uploads.router)
+    application.include_router(templates.router)
     application.include_router(jobs.router)
 
     return application
