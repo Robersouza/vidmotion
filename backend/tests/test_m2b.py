@@ -26,6 +26,7 @@ from app.providers.deepstrip import (
 from app.providers.video import (
     FAL_VIDEO_MODEL_ID,
     FalVideoProvider,
+    RunPodVideoProvider,
     VideoGenerationResult,
     create_video_provider,
 )
@@ -249,9 +250,105 @@ def test_create_video_provider_factory() -> None:
     provider = create_video_provider(s_fal)
     assert isinstance(provider, FalVideoProvider)
 
+    s_rp = Settings(
+        runpod_api_key="rp-key",
+        runpod_endpoint_id="ep-123",
+        video_provider="runpod",
+    )
+    rp_provider = create_video_provider(s_rp)
+    assert isinstance(rp_provider, RunPodVideoProvider)
+
     s_bad = Settings(fal_key="test-key", video_provider="unknown")
     with pytest.raises(ValueError):
         create_video_provider(s_bad)
+
+
+async def test_runpod_video_provider_and_reanimate_skips_deepstrip(
+    client: AsyncClient,
+    app_env: dict[str, Any],
+) -> None:
+    poll_states = ["IN_QUEUE", "COMPLETED"]
+
+    def rp_handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and request.url.path == "/ep-xyz/run":
+            assert request.headers["Authorization"] == "Bearer rp-secret"
+            return httpx.Response(200, json={"id": "rp-job-1", "status": "IN_QUEUE"})
+        if request.url.path == "/ep-xyz/status/rp-job-1":
+            st = poll_states.pop(0)
+            if st == "COMPLETED":
+                return httpx.Response(
+                    200,
+                    json={"status": "COMPLETED", "output": {"video_url": "https://cdn.rp.test/v.mp4"}},
+                )
+            return httpx.Response(200, json={"status": st})
+        if request.url.host == "cdn.rp.test":
+            return httpx.Response(200, content=b"\x00\x00\x00\x18ftypmp42rp")
+        return httpx.Response(404)
+
+    async def no_sleep(_: float) -> None:
+        return None
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(rp_handler)) as hc:
+        rp = RunPodVideoProvider(
+            api_key="rp-secret",
+            endpoint_id="ep-xyz",
+            api_base_url="https://api.runpod.test",
+            http_client=hc,
+            sleep_fn=no_sleep,
+        )
+        res = await rp.generate_video(
+            image_url="https://b2.test/frame.jpg",
+            prompt="explicit uncensored prompt",
+            negative_prompt="blurry",
+            duration=5,
+            resolution="480p",
+            seed=7,
+        )
+        assert res.provider_id == "rp-job-1"
+        assert res.video_bytes.endswith(b"rp")
+
+    # Test /v1/jobs/{id}/reanimate skips DeepStrip completely (0 DeepStrip calls)
+    _, csrf = await register_and_get_csrf(client, email="reanim@example.com")
+    headers = {"X-CSRF-Token": csrf}
+    key = await _upload_sample(client, csrf)
+    create_resp = await client.post(
+        "/v1/jobs",
+        headers=headers,
+        json={"source_key": key, "consent": True},
+    )
+    parent_id = uuid.UUID(create_resp.json()["job_id"])
+
+    fake_ds = FakeDeepStrip()
+    await advance(
+        parent_id,
+        session_factory=app_env["session_factory"],
+        storage=app_env["storage"],
+        redis=app_env["redis"],
+        deepstrip=fake_ds,
+    )
+    assert len(fake_ds.v3_submit_calls) == 1
+
+    reanim = await client.post(
+        f"/v1/jobs/{parent_id}/reanimate",
+        headers=headers,
+        json={"prompt": "slow push-in camera, warm lighting", "resolution": "480p", "duration_s": 5},
+    )
+    assert reanim.status_code == 201, reanim.text
+    child_id = uuid.UUID(reanim.json()["job_id"])
+
+    fake_vid = FakeVideoProvider()
+    outcome = await advance(
+        child_id,
+        session_factory=app_env["session_factory"],
+        storage=app_env["storage"],
+        redis=app_env["redis"],
+        deepstrip=fake_ds,
+        video_provider=fake_vid,
+    )
+    assert outcome["status"] == "ready"
+    # DeepStrip was NOT called again!
+    assert len(fake_ds.v3_submit_calls) == 1
+    assert len(fake_vid.calls) == 1
 
 
 async def test_full_m2_pipeline_template_reaches_ready_with_seed_prompt_and_video(

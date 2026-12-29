@@ -510,6 +510,18 @@ export const api = {
     });
   },
 
+  reanimateJob(
+    jobId: string,
+    input: { prompt?: string; resolution?: "480p" | "720p"; duration_s?: number }
+  ): Promise<JobCreateResponse> {
+    return apiRequest<JobCreateResponse>(`/v1/jobs/${jobId}/reanimate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+      requireCsrf: true,
+    });
+  },
+
   listJobs(page = 1, limit = 10): Promise<JobListResponse> {
     const params = new URLSearchParams({
       page: String(page),

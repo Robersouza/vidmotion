@@ -54,6 +54,7 @@ from app.schemas import (
     JobCreateResponse,
     JobItem,
     JobListResponse,
+    JobReanimateRequest,
     JobRegenerateResponse,
     JobSelectPersonRequest,
     JobSelectPersonResponse,
@@ -606,6 +607,91 @@ async def regenerate_job_v3(
         status=job.status,  # type: ignore[arg-type]
         result_frame_url=storage.generate_presigned_get_url(key=out_key),
     )
+
+
+@router.post(
+    "/jobs/{job_id}/reanimate",
+    response_model=JobCreateResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_csrf)],
+)
+async def reanimate_job_frame(
+    job_id: UUID,
+    payload: JobReanimateRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db_session),
+    redis: Redis = Depends(get_redis),
+    arq_pool: Any = Depends(get_arq_pool),
+) -> JobCreateResponse:
+    """Create a new queued job reusing an existing `result_frame_key` (0 DeepStrip credits)."""
+    result = await db.execute(
+        select(Job).where(Job.id == job_id, Job.user_id == current_user.id)
+    )
+    parent = result.scalar_one_or_none()
+    if parent is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found.")
+    if not parent.result_frame_key:
+        raise HTTPException(
+            status_code=HTTP_422_STATUS,
+            detail="Este job ainda não possui um frame editado para reanimar.",
+        )
+
+    now = datetime.now(timezone.utc)
+    custom_prompt = (payload.prompt or "").strip() or None
+    new_job = Job(
+        user_id=current_user.id,
+        mode="manual" if custom_prompt else parent.mode,
+        template_id=None if custom_prompt else parent.template_id,
+        user_prompt=custom_prompt or parent.user_prompt,
+        source_key=parent.source_key,
+        source_faces=parent.source_faces,
+        person_id=parent.person_id,
+        body_desc=parent.body_desc,
+        estimated_age=parent.estimated_age,
+        consent_at=parent.consent_at or now,
+        result_frame_key=parent.result_frame_key,
+        current_step="edit_frame",
+        status="queued",
+        params={
+            "resolution": payload.resolution,
+            "duration_s": payload.duration_s,
+            "reused_from_job_id": str(parent.id),
+        },
+        steps={
+            "edit_frame": {
+                "status": "done",
+                "provider_mode": "reused",
+                "reused_from": str(parent.id),
+            }
+        },
+    )
+    db.add(new_job)
+    await db.commit()
+    await db.refresh(new_job)
+
+    await arq_pool.enqueue_job(
+        "process_job",
+        str(new_job.id),
+        _job_id=f"job:{new_job.id}",
+    )
+
+    try:
+        await publish_job_event(
+            redis,
+            job_id=str(new_job.id),
+            payload={
+                "job_id": str(new_job.id),
+                "status": new_job.status,
+                "current_step": new_job.current_step,
+                "error_code": None,
+                "created_at": new_job.created_at.isoformat(),
+                "finished_at": None,
+            },
+        )
+    except Exception:
+        pass
+
+    return JobCreateResponse(job_id=new_job.id, status="queued")
 
 
 @router.get("/jobs", response_model=JobListResponse)

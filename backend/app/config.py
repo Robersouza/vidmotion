@@ -65,10 +65,12 @@ class Settings(BaseSettings):
     s3_provider_read_ttl_seconds: int = Field(default=3600, ge=60, le=86400)
     s3_addressing_style: Literal["auto", "path", "virtual"] = "path"
 
-    # External inference providers (M2)
+    # External inference providers (M2/M3)
     deepstrip_key: str = ""
     deepstrip_base_url: str = "https://deepstrip.com"
     fal_key: str = ""
+    runpod_api_key: str = ""
+    runpod_endpoint_id: str = ""
     video_provider: str = "fal"
 
     # Upload limits
@@ -93,6 +95,8 @@ class Settings(BaseSettings):
         "deepstrip_key",
         "deepstrip_base_url",
         "fal_key",
+        "runpod_api_key",
+        "runpod_endpoint_id",
         "video_provider",
         mode="before",
     )

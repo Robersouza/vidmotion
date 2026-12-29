@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 import logging
@@ -19,6 +20,7 @@ from app.providers.deepstrip import (
 # Isolated model identifier for the fal.ai Wan Image-to-Video provider.
 FAL_VIDEO_MODEL_ID = "fal-ai/wan/v2.2-a14b/image-to-video"
 FAL_QUEUE_BASE_URL = "https://queue.fal.run"
+RUNPOD_API_BASE_URL = "https://api.runpod.ai/v2"
 
 logger = logging.getLogger(__name__)
 
@@ -52,8 +54,23 @@ def _safe_json(response: httpx.Response) -> dict[str, Any]:
         return {}
 
 
+def _extract_fal_422_error(data: dict[str, Any]) -> tuple[str, str]:
+    detail = data.get("detail")
+    if isinstance(detail, list) and detail:
+        first = detail[0] if isinstance(detail[0], dict) else {}
+        err_type = str(first.get("type") or "")
+        msg = str(first.get("msg") or "")
+        if err_type == "content_policy_violation" or "content checker" in msg.lower():
+            return ("content_policy_violation", msg or err_type)
+        return ("bad_image", msg or err_type or "fal.ai 422")
+    text = str(detail or data.get("error") or "fal.ai 422")
+    if "content_policy" in text.lower() or "content checker" in text.lower():
+        return ("content_policy_violation", text)
+    return ("bad_image", text)
+
+
 class FalVideoProvider:
-    """Async fal.ai queue REST client for Wan Image-to-Video (`fal-ai/wan-i2v`).
+    """Async fal.ai queue REST client for Wan Image-to-Video (`fal-ai/wan/v2.2-a14b/image-to-video`).
 
     Never logs signed URLs or API keys.
     """
@@ -149,10 +166,11 @@ class FalVideoProvider:
             raise RetryableProviderError(
                 f"fal.ai submit HTTP {submit_resp.status_code}"
             )
+        if submit_resp.status_code == 422:
+            code, detail = _extract_fal_422_error(submit_data)
+            raise PermanentError(code, detail)
         if submit_resp.status_code not in (200, 201, 202):
             detail = str(submit_data.get("detail") or submit_data.get("error") or "")
-            if submit_resp.status_code == 422:
-                raise PermanentError("bad_image", detail or "fal.ai invalid input")
             raise RetryableProviderError(
                 f"fal.ai submit error ({submit_resp.status_code}): {detail}"
             )
@@ -203,9 +221,13 @@ class FalVideoProvider:
             raise RetryableProviderError(
                 f"fal.ai result HTTP {result_resp.status_code}"
             )
+        if result_resp.status_code == 422:
+            code, detail = _extract_fal_422_error(result_data)
+            raise PermanentError(code, detail)
         if result_resp.status_code != 200:
+            detail = str(result_data.get("detail") or result_data.get("error") or "")
             raise RetryableProviderError(
-                f"fal.ai result error ({result_resp.status_code})"
+                f"fal.ai result error ({result_resp.status_code}): {detail}"
             )
 
         video_obj = result_data.get("video")
@@ -246,11 +268,174 @@ class FalVideoProvider:
         )
 
 
+class RunPodVideoProvider:
+    """Async RunPod Serverless REST client for uncensored open-weights Wan I2V endpoints.
+
+    Supports both `output.video_url` and `output.video_base64` responses.
+    Never logs signed URLs or API keys.
+    """
+
+    def __init__(
+        self,
+        *,
+        api_key: str,
+        endpoint_id: str,
+        api_base_url: str = RUNPOD_API_BASE_URL,
+        http_client: httpx.AsyncClient | None = None,
+        sleep_fn: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        poll_interval: float = 3.0,
+        poll_timeout: float = 600.0,
+    ) -> None:
+        self._api_key = api_key
+        self._endpoint_id = endpoint_id.strip("/")
+        self._api_base_url = api_base_url.rstrip("/")
+        self._external_client = http_client
+        self._sleep = sleep_fn
+        self._poll_interval = poll_interval
+        self._poll_timeout = poll_timeout
+
+    def _headers(self) -> dict[str, str]:
+        return {
+            "Authorization": f"Bearer {self._api_key}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
+
+    async def _request(
+        self,
+        method: str,
+        url: str,
+        *,
+        json_body: dict[str, Any] | None = None,
+        timeout: float = 30.0,
+        include_auth: bool = True,
+    ) -> httpx.Response:
+        headers = self._headers() if include_auth else {"Accept": "*/*"}
+        try:
+            if self._external_client is not None:
+                return await self._external_client.request(
+                    method,
+                    url,
+                    headers=headers,
+                    json=json_body,
+                    timeout=timeout,
+                )
+            async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
+                return await client.request(
+                    method,
+                    url,
+                    headers=headers,
+                    json=json_body,
+                )
+        except (httpx.TimeoutException, httpx.TransportError) as exc:
+            raise RetryableProviderError(
+                f"RunPod network error on {method}: {exc.__class__.__name__}"
+            ) from exc
+
+    async def generate_video(
+        self,
+        *,
+        image_url: str,
+        prompt: str,
+        negative_prompt: str,
+        duration: int,
+        resolution: str = "480p",
+        seed: int,
+    ) -> VideoGenerationResult:
+        run_url = f"{self._api_base_url}/{self._endpoint_id}/run"
+        payload = {
+            "input": {
+                "image_url": image_url,
+                "prompt": prompt,
+                "negative_prompt": negative_prompt,
+                "duration": duration,
+                "resolution": resolution,
+                "seed": seed,
+            }
+        }
+        submit_resp = await self._request("POST", run_url, json_body=payload)
+        submit_data = _safe_json(submit_resp)
+        if submit_resp.status_code == 402:
+            raise ProviderOutOfCreditsError("RunPod insufficient balance")
+        if submit_resp.status_code == 429 or submit_resp.status_code >= 500:
+            raise RetryableProviderError(f"RunPod submit HTTP {submit_resp.status_code}")
+        if submit_resp.status_code not in (200, 201, 202):
+            raise RetryableProviderError(
+                f"RunPod submit error ({submit_resp.status_code}): {submit_data.get('error') or ''}"
+            )
+
+        job_id = str(submit_data.get("id") or "")
+        if not job_id:
+            raise RetryableProviderError("RunPod submit missing id")
+
+        status_url = f"{self._api_base_url}/{self._endpoint_id}/status/{job_id}"
+        deadline = time.monotonic() + self._poll_timeout
+        output: dict[str, Any] = {}
+        while True:
+            st_resp = await self._request("GET", status_url)
+            st_data = _safe_json(st_resp)
+            if st_resp.status_code == 429 or st_resp.status_code >= 500:
+                raise RetryableProviderError(f"RunPod status HTTP {st_resp.status_code}")
+            if st_resp.status_code != 200:
+                raise RetryableProviderError(f"RunPod status error ({st_resp.status_code})")
+
+            st = str(st_data.get("status") or "").upper()
+            if st == "COMPLETED":
+                raw_out = st_data.get("output")
+                output = raw_out if isinstance(raw_out, dict) else {}
+                break
+            if st in {"FAILED", "CANCELLED", "TIMED_OUT"}:
+                raise RetryableProviderError(
+                    f"RunPod job {st}: {st_data.get('error') or ''}"
+                )
+            if time.monotonic() >= deadline:
+                raise RetryableProviderError("RunPod video generation timed out")
+            await self._sleep(self._poll_interval)
+
+        video_b64 = output.get("video_base64")
+        if isinstance(video_b64, str) and video_b64:
+            raw = base64.b64decode(video_b64)
+            return VideoGenerationResult(
+                provider_id=job_id,
+                video_url="runpod://inline",
+                video_bytes=raw,
+                content_type="video/mp4",
+            )
+
+        video_obj = output.get("video")
+        video_url = (
+            str(video_obj.get("url") or "")
+            if isinstance(video_obj, dict)
+            else str(output.get("video_url") or "")
+        )
+        if not video_url:
+            raise RetryableProviderError("RunPod completed response missing video_url")
+
+        dl_resp = await self._request("GET", video_url, timeout=120.0, include_auth=False)
+        if dl_resp.status_code >= 500 or dl_resp.status_code != 200 or not dl_resp.content:
+            raise RetryableProviderError(
+                f"RunPod video download failed ({dl_resp.status_code})"
+            )
+        return VideoGenerationResult(
+            provider_id=job_id,
+            video_url=video_url,
+            video_bytes=bytes(dl_resp.content),
+            content_type="video/mp4",
+        )
+
+
 def create_video_provider(settings: Settings) -> VideoProviderProtocol | None:
-    """Instantiate the configured VIDEO_PROVIDER adapter."""
+    """Instantiate the configured VIDEO_PROVIDER adapter (`fal` or `runpod`)."""
     provider_name = (settings.video_provider or "fal").strip().lower()
     if provider_name == "fal":
         if not settings.fal_key:
             return None
         return FalVideoProvider(api_key=settings.fal_key)
+    if provider_name == "runpod":
+        if not settings.runpod_api_key or not settings.runpod_endpoint_id:
+            return None
+        return RunPodVideoProvider(
+            api_key=settings.runpod_api_key,
+            endpoint_id=settings.runpod_endpoint_id,
+        )
     raise ValueError(f"Unsupported VIDEO_PROVIDER: {provider_name!r}")

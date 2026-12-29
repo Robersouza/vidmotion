@@ -76,6 +76,11 @@ export function JobList({
 }: JobListProps) {
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [regeneratingId, setRegeneratingId] = useState<string | null>(null);
+  const [reanimating, setReanimating] = useState(false);
+  const [reanimatePrompt, setReanimatePrompt] = useState(
+    "Medium shot, slow subtle push-in camera, natural breathing, gentle posture shift, warm soft lighting, sharp focus"
+  );
+  const [reanimateResolution, setReanimateResolution] = useState<"480p" | "720p">("480p");
   const [selectingPersonId, setSelectingPersonId] = useState<string | null>(null);
   const [selectedJob, setSelectedJob] = useState<JobItem | null>(null);
   const [detailLoadingId, setDetailLoadingId] = useState<string | null>(null);
@@ -174,6 +179,27 @@ export function JobList({
       );
     } finally {
       setSelectingPersonId(null);
+    }
+  }
+
+  async function handleReanimate(jobId: string) {
+    setError(null);
+    setReanimating(true);
+    try {
+      await api.reanimateJob(jobId, {
+        prompt: reanimatePrompt.trim() || undefined,
+        resolution: reanimateResolution,
+        duration_s: 5,
+      });
+      await onRefresh();
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? err.detail
+          : "Não foi possível reanimar o frame."
+      );
+    } finally {
+      setReanimating(false);
     }
   }
 
@@ -389,6 +415,41 @@ export function JobList({
                   playsInline
                   className="max-h-96 w-full rounded-md border border-border bg-black"
                 />
+              </div>
+            )}
+            {selectedJob.result_frame_url && (
+              <div className="mt-3 rounded-xl border border-primary/40 bg-secondary/70 p-3 space-y-2">
+                <div className="text-xs font-semibold text-foreground">
+                  Reanimar este frame (0 créditos DeepStrip — pula o edit_frame)
+                </div>
+                <textarea
+                  rows={2}
+                  maxLength={600}
+                  value={reanimatePrompt}
+                  onChange={(e) => setReanimatePrompt(e.target.value)}
+                  className="w-full rounded-lg border border-input bg-background px-2.5 py-1.5 text-xs"
+                />
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <select
+                    value={reanimateResolution}
+                    onChange={(e) =>
+                      setReanimateResolution(e.target.value as "480p" | "720p")
+                    }
+                    className="rounded-lg border border-input bg-background px-2.5 py-1 text-xs"
+                  >
+                    <option value="480p">480p (econômico)</option>
+                    <option value="720p">720p</option>
+                  </select>
+                  <button
+                    type="button"
+                    disabled={reanimating}
+                    onClick={() => void handleReanimate(selectedJob.id)}
+                    className="btn-neon-cta inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs disabled:opacity-50"
+                  >
+                    {reanimating && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                    Reanimar vídeo agora
+                  </button>
+                </div>
               </div>
             )}
             {selectedJob.steps?.edit_frame?.provider_mode === "v3" &&

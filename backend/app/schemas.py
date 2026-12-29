@@ -257,6 +257,14 @@ class JobRegenerateResponse(BaseModel):
     result_frame_url: str | None = None
 
 
+class JobReanimateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    prompt: str | None = Field(default=None, max_length=600)
+    resolution: Literal["480p", "720p"] = "480p"
+    duration_s: int = Field(default=5, ge=3, le=10)
+
+
 class JobItem(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
