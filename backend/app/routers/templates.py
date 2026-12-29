@@ -94,7 +94,6 @@ async def list_templates(
         )
     )
     inter_map = {it.template_id: it for it in inter_res.scalars().all()}
-    is_admin = current_user.role == "admin"
 
     return [
         _to_template_item(
@@ -102,7 +101,7 @@ async def list_templates(
             storage,
             liked=bool(inter_map[row.id].liked) if row.id in inter_map else False,
             favorited=bool(inter_map[row.id].favorited) if row.id in inter_map else False,
-            include_prompt=is_admin,
+            include_prompt=True,
         )
         for row in rows
     ]

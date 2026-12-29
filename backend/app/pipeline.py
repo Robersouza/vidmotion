@@ -612,9 +612,15 @@ async def _execute_animated_step(
         )
         template = tpl_result.scalar_one_or_none()
 
+    custom_template_prompt = (job.user_prompt or "").strip() or None
+    effective_prompt_base = (
+        custom_template_prompt
+        if (job.mode == "template" and custom_template_prompt)
+        else (template.prompt_base if template is not None else None)
+    )
     compiled = compile_prompt(
         mode=job.mode,
-        prompt_base=template.prompt_base if template is not None else None,
+        prompt_base=effective_prompt_base,
         user_prompt=job.user_prompt,
         body_desc=job.body_desc,
         negative_prompt=template.negative_prompt if template is not None else None,

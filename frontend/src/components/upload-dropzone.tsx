@@ -175,6 +175,7 @@ export function UploadDropzone({
   const [selectedTemplateId, setSelectedTemplateId] = useState<number | null>(
     initialTemplateId ?? null
   );
+  const [templatePromptDraft, setTemplatePromptDraft] = useState("");
   const [manualPrompt, setManualPrompt] = useState("");
   const [resolution, setResolution] = useState<"480p" | "720p">("480p");
   const [durationS, setDurationS] = useState<number>(5);
@@ -229,6 +230,13 @@ export function UploadDropzone({
       setAnimTemplateId(initialAnimTemplateId);
     }
   }, [initialAnimTemplateId]);
+
+  useEffect(() => {
+    const current = templates.find((t) => t.id === selectedTemplateId);
+    if (current?.prompt_base) {
+      setTemplatePromptDraft(current.prompt_base);
+    }
+  }, [selectedTemplateId, templates]);
 
   useEffect(() => {
     if (initialRefVideoKey) {
@@ -457,11 +465,22 @@ export function UploadDropzone({
 
       if (activeTab === "fal_i2v") {
         const key = await resolvePhotoKey();
+        const selectedTpl = templates.find((t) => t.id === selectedTemplateId);
+        const trimmedDraft = templatePromptDraft.trim();
+        const customizedTemplatePrompt =
+          falMode === "template" &&
+          trimmedDraft &&
+          trimmedDraft !== (selectedTpl?.prompt_base ?? "").trim()
+            ? trimmedDraft
+            : null;
         payload = {
           source_key: key,
           mode: falMode,
           template_id: falMode === "template" ? selectedTemplateId : null,
-          user_prompt: falMode === "manual" ? manualPrompt.trim() : null,
+          user_prompt:
+            falMode === "manual"
+              ? manualPrompt.trim()
+              : customizedTemplatePrompt,
           params: { resolution, duration_s: durationS },
           consent: true,
         };
@@ -921,23 +940,54 @@ export function UploadDropzone({
             </div>
 
             {falMode === "template" ? (
-              <div className="space-y-1">
-                <label className="text-xs font-medium">Cena (Template)</label>
-                <select
-                  value={selectedTemplateId ?? ""}
-                  onChange={(e) =>
-                    setSelectedTemplateId(
-                      e.target.value ? Number(e.target.value) : null
-                    )
-                  }
-                  className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
-                >
-                  {templates.map((tpl) => (
-                    <option key={tpl.id} value={tpl.id}>
-                      {tpl.name_pt} — {tpl.duration_s}s ({tpl.credit_cost} créditos)
-                    </option>
-                  ))}
-                </select>
+              <div className="space-y-3">
+                <div className="space-y-1">
+                  <label className="text-xs font-medium">Cena (Template)</label>
+                  <select
+                    value={selectedTemplateId ?? ""}
+                    onChange={(e) =>
+                      setSelectedTemplateId(
+                        e.target.value ? Number(e.target.value) : null
+                      )
+                    }
+                    className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
+                  >
+                    {templates.map((tpl) => (
+                      <option key={tpl.id} value={tpl.id}>
+                        {tpl.name_pt} — {tpl.duration_s}s ({tpl.credit_cost} créditos)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-medium">
+                      Prompt da cena (editável — personalize à vontade)
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const orig = templates.find(
+                          (t) => t.id === selectedTemplateId
+                        )?.prompt_base;
+                        if (orig) setTemplatePromptDraft(orig);
+                      }}
+                      className="text-[11px] text-primary hover:underline"
+                    >
+                      Restaurar padrão
+                    </button>
+                  </div>
+                  <textarea
+                    rows={3}
+                    maxLength={600}
+                    value={templatePromptDraft}
+                    onChange={(e) => setTemplatePromptDraft(e.target.value)}
+                    className="w-full rounded-lg border border-input bg-background px-3 py-2 text-xs leading-relaxed"
+                  />
+                  <p className="text-[10px] text-muted-foreground">
+                    Dica: mantenha {"{body_desc}"} se quiser interpolar o gênero detectado automaticamente.
+                  </p>
+                </div>
               </div>
             ) : (
               <div className="space-y-2">
