@@ -69,6 +69,9 @@ export function DashboardClient() {
 
   const [templates, setTemplates] = useState<TemplateItem[]>([]);
   const [animTemplates, setAnimTemplates] = useState<AnimationTemplateItem[]>([]);
+  const [uploadingAnimPreviewId, setUploadingAnimPreviewId] = useState<number | null>(
+    null
+  );
   const [catalogFilter, setCatalogFilter] = useState<
     "all" | "fal" | "animate" | "swap" | "liked" | "favorited"
   >("all");
@@ -258,6 +261,29 @@ export function DashboardClient() {
       );
     } catch {
       // ignore
+    }
+  }
+
+  async function handleUploadAnimPreview(templateId: number, file: File) {
+    setUploadingAnimPreviewId(templateId);
+    setPageError(null);
+    try {
+      const res = await api.uploadAnimationTemplatePreview(templateId, file);
+      setAnimTemplates((prev) =>
+        prev.map((t) =>
+          t.id === templateId
+            ? { ...t, preview_key: res.preview_key, preview_url: res.preview_url }
+            : t
+        )
+      );
+    } catch (err) {
+      setPageError(
+        err instanceof ApiError
+          ? err.detail
+          : "Não foi possível enviar o preview da cena."
+      );
+    } finally {
+      setUploadingAnimPreviewId(null);
     }
   }
 
@@ -683,7 +709,8 @@ export function DashboardClient() {
                       {animTemplates.map((at) => {
                         const mediaUrl = at.preview_url || at.thumbnail_url || null;
                         const isVideo = Boolean(
-                          mediaUrl && /\.(mp4|webm|mov)(\?|$)/i.test(mediaUrl)
+                          (at.preview_key && /\.(mp4|webm|mov)$/i.test(at.preview_key)) ||
+                            (mediaUrl && /\.(mp4|webm|mov)(\?|$)/i.test(mediaUrl))
                         );
                         return (
                           <div
@@ -706,7 +733,7 @@ export function DashboardClient() {
                                   /* eslint-disable-next-line @next/next/no-img-element */
                                   <img
                                     src={mediaUrl}
-                                    alt={at.name}
+                                    alt={at.name_pt || at.name}
                                     loading="lazy"
                                     className="h-full w-full object-cover"
                                   />
@@ -717,32 +744,54 @@ export function DashboardClient() {
                               <div>
                                 <div className="flex items-center justify-between text-[11px]">
                                   <span className="font-mono text-muted-foreground">
-                                    #{at.id}
+                                    #{at.id} • {at.duration_seconds ?? 5}s
                                   </span>
                                   <span className="font-semibold text-[#FF2D95]">
                                     {at.price} cr SD / {at.price_hd} cr HD
                                   </span>
                                 </div>
-                                <div className="mt-1.5 font-bold text-sm">{at.name}</div>
+                                <div className="mt-1.5 font-bold text-sm">
+                                  {at.name_pt || at.name}
+                                </div>
                                 {at.undress_before_animation && (
                                   <span className="mt-1 inline-block rounded bg-primary/15 px-1.5 py-0.5 text-[10px] text-primary">
                                     Suporta Undress v3 prévio
                                   </span>
                                 )}
                               </div>
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="outline"
-                                className="mt-3 w-full"
-                                onClick={() => {
-                                  setSelectedAnimTemplateId(at.id);
-                                  setStudioTab("animate_photo");
-                                  setSection("studio");
-                                }}
-                              >
-                                Animar foto
-                              </Button>
+                              <div className="mt-3 space-y-1.5">
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  className="w-full"
+                                  onClick={() => {
+                                    setSelectedAnimTemplateId(at.id);
+                                    setStudioTab("animate_photo");
+                                    setSection("studio");
+                                  }}
+                                >
+                                  Animar foto
+                                </Button>
+                                {user?.role === "admin" && (
+                                  <label className="block w-full cursor-pointer rounded-lg border border-dashed border-border bg-card py-1 text-center text-[10px] text-muted-foreground hover:border-primary hover:text-foreground">
+                                    {uploadingAnimPreviewId === at.id
+                                      ? "Enviando preview..."
+                                      : at.preview_url
+                                        ? "Trocar preview (Admin)"
+                                        : "+ Enviar preview (Admin)"}
+                                    <input
+                                      type="file"
+                                      accept="image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime,.jpg,.jpeg,.png,.webp,.mp4,.webm,.mov"
+                                      className="hidden"
+                                      onChange={(e) => {
+                                        const f = e.target.files?.[0];
+                                        if (f) void handleUploadAnimPreview(at.id, f);
+                                      }}
+                                    />
+                                  </label>
+                                )}
+                              </div>
                             </div>
                           </div>
                         );

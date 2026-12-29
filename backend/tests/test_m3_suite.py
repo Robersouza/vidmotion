@@ -609,3 +609,43 @@ async def test_webm_video_upload_accepted(client: AsyncClient) -> None:
     )
     assert resp.status_code == 201, resp.text
     assert resp.json()["key"].endswith(".webm")
+
+
+async def test_admin_animation_template_preview_upload_persists_in_list(
+    client: AsyncClient,
+    app_env: dict[str, Any],
+) -> None:
+    fake_ds = FakeFullDeepStrip()
+    app_env["app"].state.deepstrip = fake_ds
+
+    user_data, csrf = await register_and_get_csrf(client, email="animprev@example.com")
+    headers = {"X-CSRF-Token": csrf}
+
+    # Non-admin rejected
+    denied = await client.post(
+        "/v1/providers/deepstrip/animation-templates/121/preview",
+        headers=headers,
+        files={"file": ("p.webm", b"\x1a\x45\xdf\xa3" + b"\x00" * 64, "video/webm")},
+    )
+    assert denied.status_code == 403
+
+    # Promote to admin and upload preview
+    async with app_env["session_factory"]() as db:
+        u = (
+            await db.execute(select(User).where(User.id == uuid.UUID(user_data["id"])))
+        ).scalar_one()
+        u.role = "admin"
+        await db.commit()
+
+    up = await client.post(
+        "/v1/providers/deepstrip/animation-templates/121/preview",
+        headers=headers,
+        files={"file": ("p.webm", b"\x1a\x45\xdf\xa3" + b"\x00" * 64, "video/webm")},
+    )
+    assert up.status_code == 201, up.text
+    assert up.json()["preview_key"].endswith(".webm")
+
+    # Listing animation templates now includes the persisted preview_url
+    listed = await client.get("/v1/providers/deepstrip/animation-templates")
+    assert listed.status_code == 200
+    assert listed.json()[0]["preview_url"] is not None

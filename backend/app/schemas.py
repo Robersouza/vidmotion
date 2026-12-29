@@ -150,11 +150,20 @@ class GalleryItem(BaseModel):
 class AnimationTemplateItem(BaseModel):
     id: int
     name: str
+    name_pt: str | None = None
+    duration_seconds: int = 5
     price: int = 7
     price_hd: int = 14
     undress_before_animation: bool = False
+    preview_key: str | None = None
     preview_url: str | None = None
     thumbnail_url: str | None = None
+
+
+class AnimationTemplatePreviewResponse(BaseModel):
+    template_id: int
+    preview_key: str
+    preview_url: str
 
 
 class DeepStripBalanceResponse(BaseModel):

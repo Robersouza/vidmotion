@@ -353,3 +353,16 @@ class TemplateInteraction(Base):
         default=False,
         server_default=text("false"),
     )
+
+
+class AnimationTemplatePreview(Base):
+    __tablename__ = "animation_template_previews"
+
+    template_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    preview_key: Mapped[str] = mapped_column(Text, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+        server_default=func.now(),
+    )

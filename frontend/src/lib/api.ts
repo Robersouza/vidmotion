@@ -83,11 +83,20 @@ export interface GalleryItem {
 export interface AnimationTemplateItem {
   id: number;
   name: string;
+  name_pt?: string | null;
+  duration_seconds?: number;
   price: number;
   price_hd: number;
   undress_before_animation: boolean;
+  preview_key?: string | null;
   preview_url?: string | null;
   thumbnail_url?: string | null;
+}
+
+export interface AnimationTemplatePreviewResponse {
+  template_id: number;
+  preview_key: string;
+  preview_url: string;
 }
 
 export interface FaceSwapVideoAnalyzeResponse {
@@ -409,6 +418,22 @@ export const api = {
       {
         method: "GET",
         cache: "no-store",
+      }
+    );
+  },
+
+  uploadAnimationTemplatePreview(
+    templateId: number,
+    file: File
+  ): Promise<AnimationTemplatePreviewResponse> {
+    const formData = new FormData();
+    formData.append("file", file);
+    return apiRequest<AnimationTemplatePreviewResponse>(
+      `/v1/providers/deepstrip/animation-templates/${templateId}/preview`,
+      {
+        method: "POST",
+        body: formData,
+        requireCsrf: true,
       }
     );
   },
