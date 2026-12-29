@@ -738,7 +738,12 @@ class DeepStripClient:
             raise RetryableProviderError("DeepStrip face_swap_videos missing id")
         return swap_id
 
-    async def poll_face_swap_video(self, swap_id: str) -> str:
+    async def poll_face_swap_video(
+        self,
+        swap_id: str,
+        *,
+        on_progress: Callable[[int | None, str], Awaitable[None]] | None = None,
+    ) -> str:
         deadline = time.monotonic() + self._video_timeout
         while True:
             resp = await self._request("GET", f"/api/v1/face_swap_videos/{swap_id}")
@@ -758,6 +763,11 @@ class DeepStripClient:
                 if _is_underage_payload(data):
                     raise PermanentError("underage", str(data.get("message") or "underage"))
                 raise RetryableProviderError(f"DeepStrip face_swap_videos failed: {data.get('error') or 'failed'}")
+
+            if on_progress is not None:
+                raw_prog = data.get("progress")
+                pct = int(raw_prog) if isinstance(raw_prog, (int, float)) else None
+                await on_progress(pct, "Renderizando Face Swap Vídeo...")
 
             if time.monotonic() >= deadline:
                 raise RetryableProviderError("DeepStrip face_swap_videos timed out")
@@ -844,8 +854,18 @@ class DeepStripClient:
             raise RetryableProviderError(f"head_swap_videos retry_analysis error ({resp.status_code})")
         return data
 
-    async def poll_head_swap_video(self, job_id: str) -> dict[str, Any]:
+    async def poll_head_swap_video(
+        self,
+        job_id: str,
+        *,
+        on_progress: Callable[[int | None, str], Awaitable[None]] | None = None,
+    ) -> dict[str, Any]:
         deadline = time.monotonic() + self._video_timeout
+        stage_labels = {
+            "analyzing": (20, "Analisando rostos no vídeo..."),
+            "queued": (30, "Na fila da GPU (DeepStrip)..."),
+            "processing": (60, "Renderizando Head Swap Vídeo..."),
+        }
         while True:
             data = await self.get_head_swap_video(job_id)
             status = str(data.get("status") or "").lower()
@@ -860,6 +880,12 @@ class DeepStripClient:
                 if err_code in {"INVALID_URL", "DOWNLOAD_FAILED", "FILE_TOO_LARGE", "INVALID_MEDIA", "TRIM_OUT_OF_RANGE"}:
                     raise PermanentError("bad_image", err_code)
                 raise RetryableProviderError(f"head_swap_videos {status}: {err_code}")
+
+            if on_progress is not None:
+                default_pct, label = stage_labels.get(status, (45, f"Processando ({status})..."))
+                raw_prog = data.get("progress")
+                pct = int(raw_prog) if isinstance(raw_prog, (int, float)) else default_pct
+                await on_progress(pct, label)
 
             if time.monotonic() >= deadline:
                 raise RetryableProviderError("DeepStrip head_swap_videos timed out")

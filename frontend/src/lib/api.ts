@@ -176,6 +176,8 @@ export interface JobEventPayload {
   job_id: string;
   status: JobStatus | "deleted";
   current_step?: string;
+  progress?: number | null;
+  stage_label?: string | null;
   error_code: string | null;
   created_at?: string;
   finished_at?: string | null;

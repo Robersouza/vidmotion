@@ -34,6 +34,23 @@ interface JobListProps {
   onStatusUpdate: (jobId: string, nextStatus: JobStatus | "deleted") => void;
 }
 
+const MODE_ETA: Record<string, { expectedSec: number; label: string }> = {
+  undress_still: { expectedSec: 45, label: "30s–1 min" },
+  face_swap_photo: { expectedSec: 45, label: "30s–1 min" },
+  animate_photo: { expectedSec: 120, label: "1–3 min" },
+  undress_video: { expectedSec: 120, label: "1–3 min" },
+  template: { expectedSec: 180, label: "2–4 min" },
+  manual: { expectedSec: 180, label: "2–4 min" },
+  face_swap_video: { expectedSec: 210, label: "2–5 min" },
+  head_swap_video: { expectedSec: 300, label: "3–7 min" },
+};
+
+function formatElapsed(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds));
+  const mins = Math.floor(s / 60);
+  const rem = s % 60;
+  return mins > 0 ? `${mins}m ${String(rem).padStart(2, "0")}s` : `${rem}s`;
+}
 const STATUS_META: Record<
   JobStatus,
   {
@@ -63,9 +80,23 @@ export function JobList({
   const [selectedJob, setSelectedJob] = useState<JobItem | null>(null);
   const [detailLoadingId, setDetailLoadingId] = useState<string | null>(null);
   const [liveIds, setLiveIds] = useState<Record<string, boolean>>({});
+  const [progressByJob, setProgressByJob] = useState<
+    Record<string, { progress?: number | null; stage_label?: string | null }>
+  >({});
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [error, setError] = useState<string | null>(null);
 
   const items = data?.items ?? [];
+  const hasInFlight = items.some(
+    (j) => j.status === "queued" || j.status === "running"
+  );
+
+  // Tick every second while any job is running/queued so the elapsed timer & bar stay smooth.
+  useEffect(() => {
+    if (!hasInFlight) return;
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [hasInFlight]);
 
   // Subscribe to SSE for active/queued jobs on the current page.
   useEffect(() => {
@@ -79,6 +110,16 @@ export function JobList({
         job.id,
         (payload) => {
           setLiveIds((prev) => ({ ...prev, [job.id]: true }));
+          if (payload.progress != null || payload.stage_label) {
+            setProgressByJob((prev) => ({
+              ...prev,
+              [payload.job_id]: {
+                progress: payload.progress ?? prev[payload.job_id]?.progress,
+                stage_label:
+                  payload.stage_label ?? prev[payload.job_id]?.stage_label,
+              },
+            }));
+          }
           onStatusUpdate(payload.job_id, payload.status);
           if (payload.status === "deleted") {
             source.close();
@@ -427,6 +468,58 @@ export function JobList({
                         Criado em{" "}
                         {new Date(job.created_at).toLocaleString("pt-BR")}
                       </p>
+                      {(job.status === "queued" || job.status === "running") && (() => {
+                        const eta = MODE_ETA[job.mode] ?? {
+                          expectedSec: 180,
+                          label: "2–5 min",
+                        };
+                        const elapsedSec = Math.max(
+                          0,
+                          (nowMs - new Date(job.created_at).getTime()) / 1000
+                        );
+                        const liveProg = progressByJob[job.id];
+                        const fallbackPct =
+                          job.status === "queued"
+                            ? 8
+                            : Math.min(
+                                95,
+                                Math.max(
+                                  12,
+                                  Math.round((elapsedSec / eta.expectedSec) * 85) + 10
+                                )
+                              );
+                        const pct =
+                          liveProg?.progress != null
+                            ? Math.min(99, Math.max(fallbackPct, liveProg.progress))
+                            : fallbackPct;
+                        const stageLabel =
+                          liveProg?.stage_label ||
+                          (job.status === "queued"
+                            ? "Aguardando fila..."
+                            : "Processando na GPU...");
+                        return (
+                          <div className="mt-2 max-w-md space-y-1">
+                            <div className="flex items-center justify-between text-[11px]">
+                              <span className="font-medium text-foreground">
+                                {stageLabel}
+                              </span>
+                              <span className="font-mono text-[#FF2D95]">
+                                {pct}%
+                              </span>
+                            </div>
+                            <div className="h-2 w-full overflow-hidden rounded-full bg-secondary">
+                              <div
+                                className="h-full rounded-full bg-gradient-to-r from-[#A855F7] to-[#FF2D95] transition-all duration-700"
+                                style={{ width: `${pct}%` }}
+                              />
+                            </div>
+                            <div className="flex items-center justify-between text-[10px] text-muted-foreground">
+                              <span>Decorrido: {formatElapsed(elapsedSec)}</span>
+                              <span>Estimativa: {eta.label}</span>
+                            </div>
+                          </div>
+                        );
+                      })()}
                     </div>
                   </div>
 

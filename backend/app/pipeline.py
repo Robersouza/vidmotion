@@ -173,22 +173,29 @@ def _guess_mime_from_key(key: str) -> str:
     return "image/jpeg"
 
 
-async def _emit_job_event(redis: Redis | None, job: Job) -> None:
+async def _emit_job_event(
+    redis: Redis | None,
+    job: Job,
+    *,
+    progress: int | None = None,
+    stage_label: str | None = None,
+) -> None:
     if redis is None:
         return
     try:
-        await publish_job_event(
-            redis,
-            job_id=str(job.id),
-            payload={
-                "job_id": str(job.id),
-                "status": job.status,
-                "current_step": job.current_step,
-                "error_code": job.error_code,
-                "finished_at": job.finished_at.isoformat() if job.finished_at else None,
-                "updated_at": _now_utc().isoformat(),
-            },
-        )
+        payload: dict[str, Any] = {
+            "job_id": str(job.id),
+            "status": job.status,
+            "current_step": job.current_step,
+            "error_code": job.error_code,
+            "finished_at": job.finished_at.isoformat() if job.finished_at else None,
+            "updated_at": _now_utc().isoformat(),
+        }
+        if progress is not None:
+            payload["progress"] = max(0, min(100, int(progress)))
+        if stage_label:
+            payload["stage_label"] = stage_label
+        await publish_job_event(redis, job_id=str(job.id), payload=payload)
     except Exception:
         logger.warning(
             "Failed to publish job SSE update",
@@ -894,18 +901,30 @@ async def _execute_direct_deepstrip_mode(
                 face_key = str(params.get("face_key") or "")
                 if not face_key:
                     raise PermanentError("bad_image", "face_key is required")
+                if video_key.lower().endswith(".webm"):
+                    await _emit_job_event(redis, job, progress=10, stage_label="Convertendo vídeo (.webm → .mp4)...")
                 effective_video_key = await _ensure_mp4_video_key(
                     video_key=video_key, job=job, storage=storage
                 )
                 video_url = storage.presign_read(effective_video_key, ttl=read_ttl)
                 face_url = storage.presign_read(face_key, ttl=read_ttl)
+                await _emit_job_event(redis, job, progress=20, stage_label="Enviando para DeepStrip...")
                 provider_id = await deepstrip.submit_face_swap_video(
                     video_url=video_url,
                     face_url=face_url,
                     preview=bool(params.get("preview", False)),
                     version=params.get("version"),
                 )
-                result_url = await deepstrip.poll_face_swap_video(provider_id)
+
+                async def _on_fsv_progress(pct: int | None, label: str) -> None:
+                    await _emit_job_event(redis, job, progress=pct, stage_label=label)
+
+                try:
+                    result_url = await deepstrip.poll_face_swap_video(
+                        provider_id, on_progress=_on_fsv_progress
+                    )
+                except TypeError:
+                    result_url = await deepstrip.poll_face_swap_video(provider_id)
 
             elif mode == "head_swap_video":
                 existing_provider_id = str(
@@ -913,6 +932,7 @@ async def _execute_direct_deepstrip_mode(
                 )
                 if existing_provider_id and job.person_id:
                     provider_id = existing_provider_id
+                    await _emit_job_event(redis, job, progress=35, stage_label="Iniciando render Head Swap...")
                     await deepstrip.select_head_swap_video_person(
                         job_id=provider_id,
                         person_id=str(job.person_id),
@@ -925,11 +945,14 @@ async def _execute_direct_deepstrip_mode(
                         raise PermanentError("bad_image", "face_key is required")
                     trim_start = float(params.get("trim_start", 0))
                     trim_end = float(params.get("trim_end", 5))
+                    if video_key.lower().endswith(".webm"):
+                        await _emit_job_event(redis, job, progress=10, stage_label="Convertendo vídeo (.webm → .mp4)...")
                     effective_video_key = await _ensure_mp4_video_key(
                         video_key=video_key, job=job, storage=storage
                     )
                     video_url = storage.presign_read(effective_video_key, ttl=read_ttl)
                     face_url = storage.presign_read(face_key, ttl=read_ttl)
+                    await _emit_job_event(redis, job, progress=18, stage_label="Enviando para análise no DeepStrip...")
                     created = await deepstrip.submit_head_swap_video(
                         video_url=video_url,
                         face_url=face_url,
@@ -939,7 +962,15 @@ async def _execute_direct_deepstrip_mode(
                     )
                     provider_id = str(created.get("id") or "")
 
-                poll_data = await deepstrip.poll_head_swap_video(provider_id)
+                async def _on_hsv_progress(pct: int | None, label: str) -> None:
+                    await _emit_job_event(redis, job, progress=pct, stage_label=label)
+
+                try:
+                    poll_data = await deepstrip.poll_head_swap_video(
+                        provider_id, on_progress=_on_hsv_progress
+                    )
+                except TypeError:
+                    poll_data = await deepstrip.poll_head_swap_video(provider_id)
                 poll_status = str(poll_data.get("status") or "").lower()
                 if poll_status == "choosing_person":
                     raw_persons = poll_data.get("persons") or []
