@@ -27,7 +27,7 @@ from app.deps import (
     get_storage,
     require_csrf,
 )
-from app.models import Job, Template, User
+from app.models import CreditLedger, Job, Template, User
 from app.providers.deepstrip import (
     DeepStripProtocol,
     PermanentError,
@@ -84,6 +84,11 @@ def _to_job_item(job: Job, storage: StorageProtocol) -> JobItem:
         if job.result_frame_key
         else None
     )
+    result_video_url = (
+        storage.generate_presigned_get_url(key=job.result_video_key)
+        if job.result_video_key
+        else None
+    )
     return JobItem(
         id=job.id,
         source_key=job.source_key,
@@ -95,11 +100,41 @@ def _to_job_item(job: Job, storage: StorageProtocol) -> JobItem:
         person_id=job.person_id,
         estimated_age=job.estimated_age,
         consent_at=job.consent_at,
+        credits_held=job.credits_held,
+        video_seed=job.video_seed,
+        compiled_prompt=job.compiled_prompt,
         result_frame_url=result_frame_url,
+        result_video_url=result_video_url,
         status=job.status,  # type: ignore[arg-type]
         error_code=job.error_code,
         created_at=job.created_at,
         finished_at=job.finished_at,
+    )
+
+
+async def _hold_credits_for_job(
+    db: AsyncSession,
+    *,
+    user: User,
+    job: Job,
+    credit_cost: int,
+) -> None:
+    if credit_cost <= 0 or job.credits_held > 0:
+        return
+    if user.credits < credit_cost:
+        raise HTTPException(
+            status_code=status.HTTP_402_PAYMENT_REQUIRED,
+            detail="Créditos insuficientes para gerar este vídeo.",
+        )
+    user.credits -= credit_cost
+    job.credits_held = credit_cost
+    db.add(
+        CreditLedger(
+            user_id=user.id,
+            job_id=job.id,
+            delta=-credit_cost,
+            reason="hold:job_enqueue",
+        )
     )
 
 
@@ -134,6 +169,7 @@ async def create_job(
         window_seconds=3600,
     )
 
+    selected_template: Template | None = None
     if payload.template_id is not None:
         tpl_res = await db.execute(
             select(Template).where(
@@ -141,11 +177,13 @@ async def create_job(
                 Template.is_active.is_(True),
             )
         )
-        if tpl_res.scalar_one_or_none() is None:
+        selected_template = tpl_res.scalar_one_or_none()
+        if selected_template is None:
             raise HTTPException(
                 status_code=HTTP_422_STATUS,
                 detail="Selected template was not found or is inactive.",
             )
+    credit_cost = selected_template.credit_cost if selected_template is not None else 0
 
     exists = await is_upload_cached(
         redis,
@@ -276,6 +314,10 @@ async def create_job(
             job.person_id = str(chosen["id"])
             job.body_desc = str(chosen.get("gender") or "") or None
             db.add(job)
+            await db.flush()
+            await _hold_credits_for_job(
+                db, user=current_user, job=job, credit_cost=credit_cost
+            )
             await db.commit()
             await db.refresh(job)
             await cache_job_analysis_url(
@@ -286,10 +328,18 @@ async def create_job(
             )
         else:
             db.add(job)
+            await db.flush()
+            await _hold_credits_for_job(
+                db, user=current_user, job=job, credit_cost=credit_cost
+            )
             await db.commit()
             await db.refresh(job)
     else:
         db.add(job)
+        await db.flush()
+        await _hold_credits_for_job(
+            db, user=current_user, job=job, credit_cost=credit_cost
+        )
         await db.commit()
         await db.refresh(job)
 
@@ -382,6 +432,16 @@ async def select_job_person(
             job.body_desc = str(chosen_person["gender"])
         if chosen_person.get("age") is not None:
             job.estimated_age = float(chosen_person["age"])
+
+    if job.template_id is not None and job.credits_held == 0:
+        tpl_res = await db.execute(
+            select(Template).where(Template.id == job.template_id)
+        )
+        tpl = tpl_res.scalar_one_or_none()
+        if tpl is not None:
+            await _hold_credits_for_job(
+                db, user=current_user, job=job, credit_cost=tpl.credit_cost
+            )
 
     job.status = "queued"
     edit_step["status"] = "queued"
@@ -515,6 +575,7 @@ async def delete_job(
 
     source_key = job.source_key
     result_frame_key = job.result_frame_key
+    result_video_key = job.result_video_key
     other_refs_result = await db.execute(
         select(func.count())
         .select_from(Job)
@@ -528,6 +589,8 @@ async def delete_job(
 
     if result_frame_key:
         await storage.delete_object(key=result_frame_key)
+    if result_video_key:
+        await storage.delete_object(key=result_video_key)
 
     await clear_cached_job_analysis_url(redis, job_id=str(job_id))
 

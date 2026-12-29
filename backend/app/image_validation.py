@@ -167,3 +167,7 @@ def build_object_key(*, user_id: uuid.UUID, ext: str) -> str:
 
 def build_output_frame_key(*, user_id: uuid.UUID, job_id: uuid.UUID, ext: str) -> str:
     return f"out/{user_id}/{job_id}/frame.{ext}"
+
+
+def build_output_video_key(*, user_id: uuid.UUID, job_id: uuid.UUID) -> str:
+    return f"out/{user_id}/{job_id}/video.mp4"

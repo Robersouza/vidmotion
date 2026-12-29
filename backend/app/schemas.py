@@ -146,7 +146,11 @@ class JobItem(BaseModel):
     person_id: str | None = None
     estimated_age: float | None = None
     consent_at: datetime | None = None
+    credits_held: int = 0
+    video_seed: int | None = None
+    compiled_prompt: str | None = None
     result_frame_url: str | None = None
+    result_video_url: str | None = None
     status: JobStatus
     error_code: str | None = None
     created_at: datetime

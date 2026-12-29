@@ -13,6 +13,7 @@ from app.db import create_engine_and_sessionmaker
 from app.logging_config import configure_logging
 from app.pipeline import advance
 from app.providers.deepstrip import DeepStripClient
+from app.providers.video import create_video_provider
 from app.redis_client import (
     WORKER_HEARTBEAT_KEY,
     build_arq_redis_settings,
@@ -61,6 +62,9 @@ async def startup(ctx: dict[str, Any]) -> None:
             api_key=settings.deepstrip_key,
             base_url=settings.deepstrip_base_url,
         )
+    video_provider = create_video_provider(settings)
+    if video_provider is not None:
+        ctx["video_provider"] = video_provider
 
     ffmpeg_version = _check_ffmpeg_version()
     await redis_client.set(
@@ -119,6 +123,7 @@ async def process_job(ctx: dict[str, Any], job_id: str) -> dict[str, Any]:
             storage=storage,
             redis=redis_client,
             deepstrip=deepstrip,
+            video_provider=ctx.get("video_provider"),
             read_ttl=read_ttl,
         )
 
