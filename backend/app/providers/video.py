@@ -16,8 +16,8 @@ from app.providers.deepstrip import (
     RetryableProviderError,
 )
 
-# Isolated model identifier for the fal.ai Wan I2V provider.
-FAL_VIDEO_MODEL_ID = "fal-ai/wan-i2v"
+# Isolated model identifier for the fal.ai Wan Image-to-Video provider.
+FAL_VIDEO_MODEL_ID = "fal-ai/wan/v2.2-a14b/image-to-video"
 FAL_QUEUE_BASE_URL = "https://queue.fal.run"
 
 logger = logging.getLogger(__name__)
@@ -126,13 +126,18 @@ class FalVideoProvider:
         seed: int,
     ) -> VideoGenerationResult:
         submit_url = f"{self._queue_base_url}/{self._model_id}"
+        fps = 16
+        num_frames = min(161, max(17, duration * fps + 1))
         payload: dict[str, Any] = {
             "image_url": image_url,
             "prompt": prompt,
             "negative_prompt": negative_prompt,
-            "duration": duration,
+            "num_frames": num_frames,
+            "frames_per_second": fps,
             "resolution": resolution,
             "seed": seed,
+            "enable_safety_checker": False,
+            "enable_output_safety_checker": False,
         }
 
         submit_resp = await self._request("POST", submit_url, json_body=payload)

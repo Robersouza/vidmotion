@@ -115,7 +115,7 @@ def test_prompt_compiler_template_and_manual_truncation() -> None:
 
 
 async def test_fal_video_provider_http_queue_flow_and_error_mapping() -> None:
-    assert FAL_VIDEO_MODEL_ID == "fal-ai/wan-i2v"
+    assert FAL_VIDEO_MODEL_ID == "fal-ai/wan/v2.2-a14b/image-to-video"
 
     captured_submit: dict[str, Any] = {}
     poll_states = ["IN_QUEUE", "IN_PROGRESS", "COMPLETED"]
@@ -177,9 +177,12 @@ async def test_fal_video_provider_http_queue_flow_and_error_mapping() -> None:
         "image_url": "https://b2.test/out/frame.jpg?sig=1",
         "prompt": "compiled prompt text",
         "negative_prompt": NEGATIVE_PROMPT,
-        "duration": 5,
+        "num_frames": 81,
+        "frames_per_second": 16,
         "resolution": "480p",
         "seed": 424242,
+        "enable_safety_checker": False,
+        "enable_output_safety_checker": False,
     }
 
     # Verify error mappings
