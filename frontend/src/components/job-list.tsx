@@ -10,6 +10,7 @@ import {
   Radio,
   RefreshCw,
   Trash2,
+  Users,
 } from "lucide-react";
 
 import { Alert } from "@/components/ui/alert";
@@ -58,6 +59,7 @@ export function JobList({
 }: JobListProps) {
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [regeneratingId, setRegeneratingId] = useState<string | null>(null);
+  const [selectingPersonId, setSelectingPersonId] = useState<string | null>(null);
   const [selectedJob, setSelectedJob] = useState<JobItem | null>(null);
   const [detailLoadingId, setDetailLoadingId] = useState<string | null>(null);
   const [liveIds, setLiveIds] = useState<Record<string, boolean>>({});
@@ -112,6 +114,25 @@ export function JobList({
       );
     } finally {
       setDetailLoadingId(null);
+    }
+  }
+
+  async function handleSelectPerson(jobId: string, personId: string) {
+    setError(null);
+    setSelectingPersonId(personId);
+    try {
+      await api.selectJobPerson(jobId, personId);
+      const fresh = await api.getJob(jobId);
+      setSelectedJob(fresh);
+      await onRefresh();
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? err.detail
+          : "Não foi possível confirmar a pessoa escolhida."
+      );
+    } finally {
+      setSelectingPersonId(null);
     }
   }
 
@@ -268,6 +289,47 @@ export function JobList({
                 </div>
               )}
             </dl>
+            {selectedJob.status === "needs_person_choice" && (() => {
+              const rawPersons =
+                (selectedJob.steps?.head_swap_video?.persons as
+                  | Array<{ id: string; age?: number | null; gender?: string }>
+                  | undefined) ??
+                (selectedJob.steps?.edit_frame?.persons as
+                  | Array<{ id: string; age?: number | null; gender?: string }>
+                  | undefined) ??
+                [];
+              if (!Array.isArray(rawPersons) || rawPersons.length === 0) return null;
+              return (
+                <div className="mt-3 rounded-xl border border-primary/50 bg-secondary/70 p-3 space-y-2.5">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
+                    <Users className="h-4 w-4 text-primary" />
+                    Foram detectadas {rawPersons.length} pessoas — escolha qual substituir:
+                  </div>
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    {rawPersons.map((p, idx) => (
+                      <Button
+                        key={p.id}
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="justify-between"
+                        disabled={selectingPersonId !== null}
+                        onClick={() => void handleSelectPerson(selectedJob.id, p.id)}
+                      >
+                        <span>
+                          Pessoa #{idx + 1}
+                          {p.gender ? ` (${p.gender}` : ""}
+                          {p.age != null ? `${p.gender ? ", " : " ("}~${Math.round(p.age)} anos)` : p.gender ? ")" : ""}
+                        </span>
+                        {selectingPersonId === p.id && (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        )}
+                      </Button>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
             {selectedJob.result_frame_url && !selectedJob.result_video_url && (
               <div className="mt-3">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
