@@ -146,7 +146,8 @@ class Job(Base):
     __tablename__ = "jobs"
     __table_args__ = (
         CheckConstraint(
-            "mode in ('template','manual')",
+            "mode in ('template','manual','undress_still','undress_video',"
+            "'face_swap_photo','face_swap_video','head_swap_video','animate_photo')",
             name="jobs_mode_check",
         ),
         CheckConstraint(
@@ -215,6 +216,12 @@ class Job(Base):
         server_default=text("'uploaded'"),
     )
     steps: Mapped[dict[str, Any]] = mapped_column(
+        JSONBCompat,
+        nullable=False,
+        default=dict,
+        server_default=text("'{}'"),
+    )
+    params: Mapped[dict[str, Any]] = mapped_column(
         JSONBCompat,
         nullable=False,
         default=dict,

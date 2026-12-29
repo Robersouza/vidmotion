@@ -23,6 +23,7 @@ const PAGE_LIMIT = 10;
 export function DashboardClient() {
   const router = useRouter();
   const [user, setUser] = useState<UserPublic | null>(null);
+  const [deepstripCredits, setDeepstripCredits] = useState<number | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [loggingOut, setLoggingOut] = useState(false);
 
@@ -61,6 +62,14 @@ export function DashboardClient() {
           return;
         }
         setUser(me);
+        if (me.role === "admin") {
+          api
+            .getDeepStripBalance()
+            .then((b) => {
+              if (active) setDeepstripCredits(b.credits);
+            })
+            .catch(() => undefined);
+        }
         await fetchJobs(1);
       } catch (err) {
         if (!active) {
@@ -168,6 +177,11 @@ export function DashboardClient() {
 
           {user && (
             <div className="flex flex-wrap items-center gap-3">
+              {deepstripCredits !== null && (
+                <Badge variant="outline" className="gap-1.5 py-1">
+                  DeepStrip: {deepstripCredits} cr
+                </Badge>
+              )}
               <Badge variant="secondary" className="gap-1.5 py-1">
                 <Coins className="h-3.5 w-3.5 text-amber-400" />
                 {user.credits} créditos

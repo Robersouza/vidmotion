@@ -18,7 +18,7 @@ from app.db import create_engine_and_sessionmaker
 from app.logging_config import configure_logging, request_id_ctx
 from app.providers.deepstrip import DeepStripClient, DeepStripProtocol
 from app.redis_client import create_arq_pool, create_redis_client
-from app.routers import auth, health, jobs, templates, uploads
+from app.routers import auth, health, jobs, providers, templates, uploads
 from app.sentry_config import init_sentry
 from app.storage import S3StorageService, StorageProtocol
 
@@ -163,6 +163,7 @@ def create_app(
     application.include_router(auth.router)
     application.include_router(uploads.router)
     application.include_router(templates.router)
+    application.include_router(providers.router)
     application.include_router(jobs.router)
 
     return application

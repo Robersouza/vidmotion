@@ -27,6 +27,11 @@ from app.deps import (
     get_storage,
     require_csrf,
 )
+from app.image_validation import (
+    ImageValidationError,
+    build_output_frame_key,
+    strip_exif_from_bytes,
+)
 from app.models import CreditLedger, Job, Template, User
 from app.providers.deepstrip import (
     DeepStripProtocol,
@@ -49,6 +54,7 @@ from app.schemas import (
     JobCreateResponse,
     JobItem,
     JobListResponse,
+    JobRegenerateResponse,
     JobSelectPersonRequest,
     JobSelectPersonResponse,
 )
@@ -103,6 +109,8 @@ def _to_job_item(job: Job, storage: StorageProtocol) -> JobItem:
         credits_held=job.credits_held,
         video_seed=job.video_seed,
         compiled_prompt=job.compiled_prompt,
+        params=dict(job.params or {}),
+        steps=dict(job.steps or {}),
         result_frame_url=result_frame_url,
         result_video_url=result_video_url,
         status=job.status,  # type: ignore[arg-type]
@@ -198,6 +206,28 @@ async def create_job(
             detail="Uploaded source object was not found.",
         )
 
+    # Validate ownership of any secondary media keys in params
+    params = dict(payload.params or {})
+    for key_field in ("face_key", "video_key", "mask_key"):
+        extra_key = params.get(key_field)
+        if extra_key:
+            extra_key_str = str(extra_key).strip()
+            if not extra_key_str.startswith(expected_prefix):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=f"{key_field} does not belong to the authenticated user.",
+                )
+            extra_exists = await is_upload_cached(
+                redis, key=extra_key_str, user_id=str(current_user.id)
+            )
+            if not extra_exists:
+                extra_exists = await storage.head_object(key=extra_key_str)
+            if not extra_exists:
+                raise HTTPException(
+                    status_code=HTTP_422_STATUS,
+                    detail=f"Uploaded {key_field} object was not found.",
+                )
+
     now = datetime.now(timezone.utc)
     job = Job(
         user_id=current_user.id,
@@ -205,15 +235,28 @@ async def create_job(
         template_id=payload.template_id,
         user_prompt=payload.user_prompt,
         source_key=payload.source_key,
+        params=params,
         consent_at=now,
         current_step="uploaded",
         status="queued",
         steps={},
     )
 
-    # When DeepStrip is configured, run persons/analyze up front so multi-person
-    # photos immediately return 202 needs_person_choice without enqueueing.
-    if deepstrip is not None:
+    needs_upfront_person_analysis = (
+        payload.mode in {"template", "manual"}
+        or (
+            payload.mode == "undress_still"
+            and str(params.get("style") or "premium_v3") == "premium_v3"
+        )
+        or (
+            payload.mode == "animate_photo"
+            and bool(params.get("undress_before_animation", False))
+        )
+    )
+
+    # When DeepStrip is configured and the mode uses persons/analyze, run it up front
+    # so multi-person photos immediately return 202 needs_person_choice without enqueueing.
+    if deepstrip is not None and needs_upfront_person_analysis:
         image_url = storage.presign_read(
             payload.source_key,
             ttl=settings.s3_provider_read_ttl_seconds,
@@ -411,7 +454,8 @@ async def select_job_person(
         )
 
     steps = dict(job.steps or {})
-    edit_step = dict(steps.get("edit_frame") or {})
+    step_key = "head_swap_video" if job.mode == "head_swap_video" else "edit_frame"
+    edit_step = dict(steps.get(step_key) or {})
     detected_persons = edit_step.get("persons")
     chosen_person: dict[str, Any] | None = None
 
@@ -445,7 +489,7 @@ async def select_job_person(
 
     job.status = "queued"
     edit_step["status"] = "queued"
-    steps["edit_frame"] = edit_step
+    steps[step_key] = edit_step
     job.steps = steps
     await db.commit()
     await db.refresh(job)
@@ -478,6 +522,83 @@ async def select_job_person(
         job_id=job.id,
         status="queued",
         person_id=payload.person_id,
+    )
+
+
+@router.post(
+    "/jobs/{job_id}/regenerate",
+    response_model=JobRegenerateResponse,
+    status_code=status.HTTP_200_OK,
+    dependencies=[Depends(require_csrf)],
+)
+async def regenerate_job_v3(
+    job_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db_session),
+    redis: Redis = Depends(get_redis),
+    storage: StorageProtocol = Depends(get_storage),
+    deepstrip: DeepStripProtocol | None = Depends(get_deepstrip),
+) -> JobRegenerateResponse:
+    if deepstrip is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="DEEPSTRIP_KEY não configurada.",
+        )
+    result = await db.execute(
+        select(Job).where(Job.id == job_id, Job.user_id == current_user.id)
+    )
+    job = result.scalar_one_or_none()
+    if job is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found.")
+
+    edit_step = dict((job.steps or {}).get("edit_frame") or {})
+    provider_id = str(edit_step.get("provider_id") or "")
+    if not provider_id or edit_step.get("provider_mode") != "v3":
+        raise HTTPException(
+            status_code=HTTP_422_STATUS,
+            detail="Regeneração gratuita disponível apenas para jobs concluídos com DeepStrip v3.",
+        )
+
+    new_id = await deepstrip.regenerate_v3(provider_id)
+    if not new_id:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Regeneração gratuita indisponível (já utilizada ou expirada >24h).",
+        )
+
+    try:
+        result_url = await deepstrip.poll_undress_v3(new_id)
+        raw_bytes = await deepstrip.download_image(result_url)
+        cleaned = await strip_exif_from_bytes(raw_bytes)
+    except (PermanentError, RetryableProviderError, ImageValidationError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Falha ao regenerar imagem v3: {exc}",
+        ) from exc
+
+    out_key = build_output_frame_key(
+        user_id=job.user_id,
+        job_id=job.id,
+        ext=cleaned.ext,
+    )
+    await storage.put_object(
+        key=out_key,
+        data=cleaned.data,
+        content_type=cleaned.content_type,
+    )
+    job.result_frame_key = out_key
+    steps = dict(job.steps or {})
+    edit_step["provider_id"] = new_id
+    edit_step["regenerated"] = True
+    steps["edit_frame"] = edit_step
+    job.steps = steps
+    await db.commit()
+    await db.refresh(job)
+
+    return JobRegenerateResponse(
+        job_id=job.id,
+        status=job.status,  # type: ignore[arg-type]
+        result_frame_url=storage.generate_presigned_get_url(key=out_key),
     )
 
 

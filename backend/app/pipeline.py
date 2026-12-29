@@ -46,6 +46,7 @@ RETRY_BACKOFF_SECONDS: tuple[int, ...] = (5, 20, 60)
 MAX_RETRIES_BY_STEP: dict[str, int] = {
     "edit_frame": 2,
     "animated": 2,
+    "direct": 2,
 }
 
 
@@ -61,6 +62,15 @@ def _format_body_desc_v2(
 ) -> str:
     parts = [p for p in (gender, body_shape, boobs) if p]
     return ", ".join(parts)
+
+
+def _guess_mime_from_key(key: str) -> str:
+    lower = key.lower()
+    if lower.endswith(".png"):
+        return "image/png"
+    if lower.endswith(".webp"):
+        return "image/webp"
+    return "image/jpeg"
 
 
 async def _emit_job_event(redis: Redis | None, job: Job) -> None:
@@ -116,10 +126,8 @@ async def _run_edit_frame_once(
     read_ttl: int,
     run_state: dict[str, Any],
 ) -> tuple[str, str, str]:
-    """Run one attempt of the edit_frame step per m2.md section 4.
-
-    Returns (result_url, provider_id, provider_mode).
-    """
+    """Run one attempt of the edit_frame step per m2.md section 4."""
+    params = dict(job.params or {})
     image_url: str | None = None
     if job.person_id and redis is not None:
         image_url = await get_cached_job_analysis_url(redis, job_id=str(job.id))
@@ -127,7 +135,10 @@ async def _run_edit_frame_once(
     if not image_url:
         image_url = storage.presign_read(job.source_key, ttl=read_ttl)
 
-    selected_gender: str | None = job.body_desc if job.body_desc in {"male", "female"} else None
+    selected_gender: str | None = (
+        params.get("person_gender")
+        or (job.body_desc if job.body_desc in {"male", "female"} else None)
+    )
 
     if not job.person_id:
         persons = await deepstrip.analyze_persons(image_url)
@@ -165,7 +176,7 @@ async def _run_edit_frame_once(
 
         chosen = persons[0]
         job.person_id = str(chosen["id"])
-        selected_gender = str(chosen.get("gender") or "") or None
+        selected_gender = params.get("person_gender") or str(chosen.get("gender") or "") or None
         job.body_desc = selected_gender
         if redis is not None:
             await cache_job_analysis_url(
@@ -177,18 +188,24 @@ async def _run_edit_frame_once(
         await db.commit()
 
     # Submit v3 (primary path for both single and multi-person).
-    # Fall back to premium_v2 + automask + base64 ONLY if v3 returns
-    # invalid_person_id or invalid_params twice.
     v3_invalid_person_count = 0
     v3_invalid_params_count = 0
+    v3_body_shape = params.get("body_shape")
+    v3_boobs = params.get("boobs")
 
     while True:
         try:
-            undress_id = await deepstrip.submit_undress_v3(
-                image_url=image_url,
-                person_id=str(job.person_id),
-                person_gender=selected_gender,
-            )
+            submit_kwargs: dict[str, Any] = {
+                "image_url": image_url,
+                "person_id": str(job.person_id),
+                "person_gender": selected_gender,
+            }
+            if v3_body_shape:
+                submit_kwargs["body_shape"] = v3_body_shape
+            if v3_boobs:
+                submit_kwargs["boobs"] = v3_boobs
+
+            undress_id = await deepstrip.submit_undress_v3(**submit_kwargs)
             run_state["last_v3_id"] = undress_id
             result_url = await deepstrip.poll_undress_v3(undress_id)
             if selected_gender:
@@ -227,14 +244,26 @@ async def _run_edit_frame_once(
     raw_source = await storage.get_object(key=job.source_key)
     source_b64 = base64.b64encode(raw_source).decode("ascii")
     try:
-        v2_id = await deepstrip.submit_undress_v2(source_image_b64=source_b64)
+        v2_id = await deepstrip.submit_undress_v2(
+            source_image_b64=source_b64,
+            body_shape=params.get("body_shape"),
+            boobs=params.get("boobs"),
+            hair=params.get("hair"),
+        )
         result_url = await deepstrip.poll_undress_v1(v2_id)
     except PermanentError:
         if v3_invalid_person_count >= 2:
             raise PermanentError("no_person", "v3 invalid_person_id x2 and v2 fallback failed")
         raise
 
-    job.body_desc = _format_body_desc_v2(gender=selected_gender) or job.body_desc
+    job.body_desc = (
+        _format_body_desc_v2(
+            gender=selected_gender,
+            body_shape=params.get("body_shape"),
+            boobs=params.get("boobs"),
+        )
+        or job.body_desc
+    )
     return (result_url, v2_id, "premium_v2")
 
 
@@ -319,15 +348,6 @@ async def _execute_edit_frame_step(
                 await clear_cached_job_analysis_url(redis, job_id=str(job.id))
 
             await _emit_job_event(redis, job)
-            logger.info(
-                "Step edit_frame completed",
-                extra={
-                    "job_id": str(job.id),
-                    "provider_mode": provider_mode,
-                    "attempts": attempts,
-                    "result_frame_key": out_key,
-                },
-            )
             return None
 
         except PermanentError as exc:
@@ -347,14 +367,6 @@ async def _execute_edit_frame_step(
             if redis is not None:
                 await clear_cached_job_analysis_url(redis, job_id=str(job.id))
             await _emit_job_event(redis, job)
-            logger.info(
-                "Job failed with permanent error",
-                extra={
-                    "job_id": str(job.id),
-                    "error_code": exc.code,
-                    "estimated_age": job.estimated_age,
-                },
-            )
             return {
                 "job_id": str(job.id),
                 "status": "failed",
@@ -481,10 +493,11 @@ async def _execute_animated_step(
     read_ttl: int,
     sleep_fn: Callable[[float], Awaitable[None]],
 ) -> dict[str, Any]:
-    """Execute `animated` step per m2.md sections 5 and 6."""
+    """Execute `animated` step via fal.ai Wan I2V (supports template + manual + 480p/720p)."""
     if not job.result_frame_key:
         raise RuntimeError("animated step requires result_frame_key from edit_frame")
 
+    params = dict(job.params or {})
     template: Template | None = None
     if job.template_id is not None:
         tpl_result = await db.execute(
@@ -499,7 +512,10 @@ async def _execute_animated_step(
         body_desc=job.body_desc,
         negative_prompt=template.negative_prompt if template is not None else None,
     )
-    duration_s = template.duration_s if template is not None else 5
+    duration_s = int(params.get("duration_s") or (template.duration_s if template is not None else 5))
+    resolution = str(params.get("resolution") or "480p")
+    if resolution not in {"480p", "720p"}:
+        resolution = "480p"
     seed = job.video_seed if job.video_seed is not None else random.randint(0, 2**31 - 1)
 
     max_retries = MAX_RETRIES_BY_STEP["animated"]
@@ -528,7 +544,7 @@ async def _execute_animated_step(
                 prompt=compiled.prompt,
                 negative_prompt=compiled.negative_prompt,
                 duration=duration_s,
-                resolution="480p",
+                resolution=resolution,
                 seed=seed,
             )
 
@@ -549,22 +565,13 @@ async def _execute_animated_step(
                 "status": "done",
                 "attempts": attempts,
                 "provider_id": gen.provider_id,
+                "resolution": resolution,
                 "started_at": started_at,
                 "finished_at": finished_at.isoformat(),
             }
             job.steps = steps_done
             await db.commit()
             await _emit_job_event(redis, job)
-
-            logger.info(
-                "Step animated completed; job ready",
-                extra={
-                    "job_id": str(job.id),
-                    "attempts": attempts,
-                    "result_video_key": video_key,
-                    "video_seed": seed,
-                },
-            )
             return {
                 "job_id": str(job.id),
                 "status": "ready",
@@ -663,6 +670,402 @@ async def _execute_animated_step(
     }
 
 
+async def _execute_direct_deepstrip_mode(
+    *,
+    db: AsyncSession,
+    job: Job,
+    storage: StorageProtocol,
+    redis: Redis | None,
+    deepstrip: DeepStripProtocol,
+    read_ttl: int,
+    sleep_fn: Callable[[float], Awaitable[None]],
+) -> dict[str, Any]:
+    """Execute single-provider DeepStrip modes:
+    undress_still, undress_video, face_swap_photo, face_swap_video,
+    head_swap_video, animate_photo.
+    """
+    mode = job.mode
+    params = dict(job.params or {})
+    started_at = _now_utc().isoformat()
+    max_retries = MAX_RETRIES_BY_STEP["direct"]
+
+    # undress_still with premium_v3 reuses the full edit_frame v3 flow + marks ready.
+    if mode == "undress_still" and str(params.get("style") or "premium_v3") == "premium_v3":
+        stop_result = await _execute_edit_frame_step(
+            db=db,
+            job=job,
+            storage=storage,
+            redis=redis,
+            deepstrip=deepstrip,
+            read_ttl=read_ttl,
+            sleep_fn=sleep_fn,
+        )
+        if stop_result is not None:
+            return stop_result
+        job.status = "ready"
+        job.current_step = "ready"
+        job.finished_at = _now_utc()
+        await db.commit()
+        await _emit_job_event(redis, job)
+        return {
+            "job_id": str(job.id),
+            "status": "ready",
+            "current_step": "ready",
+            "result_frame_key": job.result_frame_key,
+        }
+
+    job.status = "running"
+    steps_map = dict(job.steps or {})
+    step_state = dict(steps_map.get(mode) or {})
+    step_state.update({"status": "running", "started_at": started_at})
+    steps_map[mode] = step_state
+    job.steps = steps_map
+    await db.commit()
+    await _emit_job_event(redis, job)
+
+    attempts = 0
+    for attempt_idx in range(max_retries + 1):
+        attempts = attempt_idx + 1
+        try:
+            provider_id = ""
+            is_video_output = mode in {
+                "undress_video",
+                "face_swap_video",
+                "head_swap_video",
+                "animate_photo",
+            }
+            result_url = ""
+
+            if mode == "undress_still":
+                style = str(params.get("style") or "premium_v2")
+                raw_source = await storage.get_object(key=job.source_key)
+                source_b64 = base64.b64encode(raw_source).decode("ascii")
+                if style == "standard":
+                    provider_id = await deepstrip.submit_undress_standard(
+                        source_image_b64=source_b64
+                    )
+                else:
+                    mask_b64: str | None = None
+                    if params.get("mask_key"):
+                        mask_bytes = await storage.get_object(key=str(params["mask_key"]))
+                        mask_b64 = base64.b64encode(mask_bytes).decode("ascii")
+                    provider_id = await deepstrip.submit_undress_v2(
+                        source_image_b64=source_b64,
+                        mask_b64=mask_b64,
+                        automask=not bool(mask_b64),
+                        body_shape=params.get("body_shape"),
+                        boobs=params.get("boobs"),
+                        hair=params.get("hair"),
+                    )
+                result_url = await deepstrip.poll_undress_v1(provider_id)
+
+            elif mode == "undress_video":
+                parent_id = params.get("parent_provider_id")
+                source_b64: str | None = None
+                if not parent_id:
+                    raw_source = await storage.get_object(key=job.source_key)
+                    source_b64 = base64.b64encode(raw_source).decode("ascii")
+                provider_id = await deepstrip.submit_undress_video(
+                    source_image_b64=source_b64,
+                    parent=str(parent_id) if parent_id else None,
+                )
+                result_url = await deepstrip.poll_undress_v1(provider_id)
+                if params.get("face_swap_after"):
+                    swap_id = await deepstrip.submit_undress_video_face_swap(
+                        undress_id=provider_id
+                    )
+                    result_url = await deepstrip.poll_undress_video_face_swap(swap_id)
+
+            elif mode == "face_swap_photo":
+                face_key = str(params.get("face_key") or "")
+                if not face_key:
+                    raise PermanentError("bad_image", "face_key is required")
+                raw_img = await storage.get_object(key=job.source_key)
+                raw_face = await storage.get_object(key=face_key)
+                provider_id = await deepstrip.submit_face_swap_photo(
+                    image_b64=base64.b64encode(raw_img).decode("ascii"),
+                    face_b64=base64.b64encode(raw_face).decode("ascii"),
+                    mode=str(params.get("swap_mode") or "face_swap"),
+                )
+                result_url = await deepstrip.poll_face_swap_photo(provider_id)
+
+            elif mode == "face_swap_video":
+                video_key = str(params.get("video_key") or job.source_key)
+                face_key = str(params.get("face_key") or "")
+                if not face_key:
+                    raise PermanentError("bad_image", "face_key is required")
+                video_url = storage.presign_read(video_key, ttl=read_ttl)
+                face_url = storage.presign_read(face_key, ttl=read_ttl)
+                provider_id = await deepstrip.submit_face_swap_video(
+                    video_url=video_url,
+                    face_url=face_url,
+                    preview=bool(params.get("preview", False)),
+                    version=params.get("version"),
+                )
+                result_url = await deepstrip.poll_face_swap_video(provider_id)
+
+            elif mode == "head_swap_video":
+                existing_provider_id = str(
+                    (job.steps or {}).get("head_swap_video", {}).get("provider_id") or ""
+                )
+                if existing_provider_id and job.person_id:
+                    provider_id = existing_provider_id
+                    await deepstrip.select_head_swap_video_person(
+                        job_id=provider_id,
+                        person_id=str(job.person_id),
+                    )
+                    await deepstrip.start_head_swap_video(job_id=provider_id)
+                else:
+                    video_key = str(params.get("video_key") or job.source_key)
+                    face_key = str(params.get("face_key") or "")
+                    if not face_key:
+                        raise PermanentError("bad_image", "face_key is required")
+                    trim_start = float(params.get("trim_start", 0))
+                    trim_end = float(params.get("trim_end", 5))
+                    video_url = storage.presign_read(video_key, ttl=read_ttl)
+                    face_url = storage.presign_read(face_key, ttl=read_ttl)
+                    created = await deepstrip.submit_head_swap_video(
+                        video_url=video_url,
+                        face_url=face_url,
+                        trim_start=trim_start,
+                        trim_end=trim_end,
+                        auto_start=bool(params.get("auto_start", True)),
+                    )
+                    provider_id = str(created.get("id") or "")
+
+                poll_data = await deepstrip.poll_head_swap_video(provider_id)
+                poll_status = str(poll_data.get("status") or "").lower()
+                if poll_status == "choosing_person":
+                    raw_persons = poll_data.get("persons") or []
+                    persons = [
+                        {
+                            "id": str(p.get("id") or ""),
+                            "bbox": list(p.get("bbox") or []),
+                            "age": float(p["age"]) if p.get("age") is not None else None,
+                            "gender": str(p.get("gender") or ""),
+                        }
+                        for p in raw_persons
+                        if isinstance(p, dict)
+                    ]
+                    steps_wait = dict(job.steps or {})
+                    steps_wait["head_swap_video"] = {
+                        "status": "waiting_person",
+                        "provider_id": provider_id,
+                        "persons": persons,
+                        "started_at": started_at,
+                    }
+                    job.steps = steps_wait
+                    job.source_faces = max(len(persons), 2)
+                    job.status = "needs_person_choice"
+                    await db.commit()
+                    await _emit_job_event(redis, job)
+                    return {
+                        "job_id": str(job.id),
+                        "status": "needs_person_choice",
+                        "current_step": job.current_step,
+                    }
+                if poll_status == "ready":
+                    await deepstrip.start_head_swap_video(job_id=provider_id)
+                    poll_data = await deepstrip.poll_head_swap_video(provider_id)
+
+                result_url = str(
+                    poll_data.get("result_url") or poll_data.get("result") or ""
+                )
+                if not result_url:
+                    raise RetryableProviderError("head_swap_video completed without result_url")
+
+            elif mode == "animate_photo":
+                anim_tpl_id = int(params.get("animation_template_id") or 121)
+                quality = str(params.get("quality") or "sd")
+                parent_id = params.get("parent_provider_id")
+                undress_first = bool(params.get("undress_before_animation", False))
+
+                if parent_id:
+                    provider_id = await deepstrip.submit_animation(
+                        template_id=anim_tpl_id,
+                        quality=quality,
+                        parent_id=str(parent_id),
+                    )
+                elif undress_first:
+                    image_url = (
+                        await get_cached_job_analysis_url(redis, job_id=str(job.id))
+                        if (job.person_id and redis is not None)
+                        else None
+                    )
+                    if not image_url:
+                        image_url = storage.presign_read(job.source_key, ttl=read_ttl)
+                    if not job.person_id:
+                        persons = await deepstrip.analyze_persons(image_url)
+                        if not persons:
+                            raise PermanentError("no_person", "No person detected")
+                        job.source_faces = len(persons)
+                        if persons[0].get("age") is not None:
+                            job.estimated_age = float(persons[0]["age"])
+                        ages = [float(p["age"]) for p in persons if p.get("age") is not None]
+                        if ages and min(ages) < 18.0:
+                            raise PermanentError("underage", "Detected person under 18")
+                        if len(persons) > 1:
+                            if redis is not None:
+                                await cache_job_analysis_url(
+                                    redis, job_id=str(job.id), image_url=image_url, ttl_seconds=read_ttl
+                                )
+                            steps_wait = dict(job.steps or {})
+                            steps_wait["edit_frame"] = {
+                                "status": "waiting_person",
+                                "persons": persons,
+                            }
+                            job.steps = steps_wait
+                            job.status = "needs_person_choice"
+                            await db.commit()
+                            await _emit_job_event(redis, job)
+                            return {
+                                "job_id": str(job.id),
+                                "status": "needs_person_choice",
+                                "current_step": job.current_step,
+                            }
+                        job.person_id = str(persons[0]["id"])
+                    provider_id = await deepstrip.submit_animation(
+                        template_id=anim_tpl_id,
+                        quality=quality,
+                        undress_before_animation=True,
+                        image_url=image_url,
+                        person_id=str(job.person_id),
+                    )
+                else:
+                    raw_source = await storage.get_object(key=job.source_key)
+                    mime = _guess_mime_from_key(job.source_key)
+                    data_uri = f"data:{mime};base64,{base64.b64encode(raw_source).decode('ascii')}"
+                    provider_id = await deepstrip.submit_animation(
+                        source_image_data_uri=data_uri,
+                        template_id=anim_tpl_id,
+                        quality=quality,
+                    )
+                result_url = await deepstrip.poll_animation(provider_id)
+
+            # Download and store result in B2
+            media_bytes, content_type = await deepstrip.download_media(result_url)
+            if is_video_output:
+                video_key = build_output_video_key(user_id=job.user_id, job_id=job.id)
+                await storage.put_object(
+                    key=video_key,
+                    data=media_bytes,
+                    content_type=content_type if content_type.startswith("video/") else "video/mp4",
+                )
+                job.result_video_key = video_key
+            else:
+                try:
+                    cleaned = await strip_exif_from_bytes(media_bytes)
+                except ImageValidationError as exc:
+                    raise PermanentError("bad_image", str(exc)) from exc
+                out_key = build_output_frame_key(
+                    user_id=job.user_id,
+                    job_id=job.id,
+                    ext=cleaned.ext,
+                )
+                await storage.put_object(
+                    key=out_key,
+                    data=cleaned.data,
+                    content_type=cleaned.content_type,
+                )
+                job.result_frame_key = out_key
+
+            finished_at = _now_utc()
+            job.status = "ready"
+            job.current_step = "ready"
+            job.finished_at = finished_at
+            steps_done = dict(job.steps or {})
+            steps_done[mode] = {
+                "status": "done",
+                "attempts": attempts,
+                "provider_id": provider_id,
+                "started_at": started_at,
+                "finished_at": finished_at.isoformat(),
+            }
+            job.steps = steps_done
+            await db.commit()
+            if redis is not None:
+                await clear_cached_job_analysis_url(redis, job_id=str(job.id))
+            await _emit_job_event(redis, job)
+            return {
+                "job_id": str(job.id),
+                "status": "ready",
+                "current_step": "ready",
+                "result_frame_key": job.result_frame_key,
+                "result_video_key": job.result_video_key,
+            }
+
+        except PermanentError as exc:
+            finished_at = _now_utc()
+            job.status = "failed"
+            job.error_code = exc.code
+            job.finished_at = finished_at
+            steps_fail = dict(job.steps or {})
+            steps_fail[mode] = {
+                "status": "failed",
+                "attempts": attempts,
+                "error_code": exc.code,
+                "started_at": started_at,
+                "finished_at": finished_at.isoformat(),
+            }
+            job.steps = steps_fail
+            await db.commit()
+            await _emit_job_event(redis, job)
+            return {"job_id": str(job.id), "status": "failed", "error_code": exc.code}
+
+        except ProviderOutOfCreditsError:
+            job.status = "needs_review"
+            job.error_code = "provider_out_of_credits"
+            steps_rev = dict(job.steps or {})
+            steps_rev[mode] = {
+                "status": "needs_review",
+                "attempts": attempts,
+                "error_code": "provider_out_of_credits",
+                "started_at": started_at,
+                "finished_at": _now_utc().isoformat(),
+            }
+            job.steps = steps_rev
+            await _refund_held_credits(db, job, reason="refund:provider_out_of_credits")
+            await db.commit()
+            await _emit_job_event(redis, job)
+            return {
+                "job_id": str(job.id),
+                "status": "needs_review",
+                "error_code": "provider_out_of_credits",
+            }
+
+        except RetryableProviderError as exc:
+            logger.warning(
+                "Retryable error in direct DeepStrip mode",
+                extra={"job_id": str(job.id), "mode": mode, "attempt": attempts, "error": str(exc)},
+            )
+            if attempt_idx < max_retries:
+                delay = RETRY_BACKOFF_SECONDS[
+                    min(attempt_idx, len(RETRY_BACKOFF_SECONDS) - 1)
+                ]
+                await sleep_fn(delay)
+                continue
+
+    job.status = "needs_review"
+    job.error_code = "provider_error"
+    steps_rev = dict(job.steps or {})
+    steps_rev[mode] = {
+        "status": "needs_review",
+        "attempts": attempts,
+        "error_code": "provider_error",
+        "started_at": started_at,
+        "finished_at": _now_utc().isoformat(),
+    }
+    job.steps = steps_rev
+    await _refund_held_credits(db, job, reason=f"refund:{mode}_retries_exhausted")
+    await db.commit()
+    await _emit_job_event(redis, job)
+    return {
+        "job_id": str(job.id),
+        "status": "needs_review",
+        "error_code": "provider_error",
+    }
+
+
 async def advance(
     job_id: uuid.UUID | str,
     *,
@@ -674,7 +1077,7 @@ async def advance(
     read_ttl: int = 3600,
     sleep_fn: Callable[[float], Awaitable[None]] = asyncio.sleep,
 ) -> dict[str, Any]:
-    """Idempotent job state machine advancing `edit_frame` -> `animated` -> `ready`."""
+    """Idempotent job state machine supporting all M2 + M3 DeepStrip & fal.ai modes."""
     parsed_id = job_id if isinstance(job_id, uuid.UUID) else uuid.UUID(str(job_id))
 
     async with session_factory() as db:
@@ -698,6 +1101,19 @@ async def advance(
                 "current_step": job.current_step,
             }
 
+        # Direct DeepStrip modes
+        if job.mode not in {"template", "manual"}:
+            return await _execute_direct_deepstrip_mode(
+                db=db,
+                job=job,
+                storage=storage,
+                redis=redis,
+                deepstrip=deepstrip,
+                read_ttl=read_ttl,
+                sleep_fn=sleep_fn,
+            )
+
+        # Standard M2 pipeline: edit_frame -> animated (fal.ai Wan I2V)
         steps_map = dict(job.steps or {})
         if (steps_map.get("edit_frame") or {}).get("status") != "done":
             stop_result = await _execute_edit_frame_step(
@@ -712,7 +1128,6 @@ async def advance(
             if stop_result is not None:
                 return stop_result
 
-        # Refresh step status; if no video provider is wired (M2a mode), stop cleanly.
         steps_map = dict(job.steps or {})
         if video_provider is None:
             return {

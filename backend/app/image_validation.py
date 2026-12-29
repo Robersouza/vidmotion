@@ -171,3 +171,21 @@ def build_output_frame_key(*, user_id: uuid.UUID, job_id: uuid.UUID, ext: str) -
 
 def build_output_video_key(*, user_id: uuid.UUID, job_id: uuid.UUID) -> str:
     return f"out/{user_id}/{job_id}/video.mp4"
+
+
+def validate_video_bytes(raw_bytes: bytes) -> tuple[str, str]:
+    """Validate MP4/MOV/WEBM magic bytes and return (ext, content_type)."""
+    if len(raw_bytes) < 12:
+        raise ImageValidationError("Arquivo de vídeo inválido ou vazio.")
+    # ISO Base Media (MP4 / QuickTime MOV): bytes 4..8 == b"ftyp"
+    if raw_bytes[4:8] == b"ftyp":
+        brand = raw_bytes[8:12]
+        if brand == b"qt  ":
+            return ("mov", "video/quicktime")
+        return ("mp4", "video/mp4")
+    # Matroska / WebM: EBML header 0x1A45DFA3
+    if raw_bytes[:4] == b"\x1a\x45\xdf\xa3":
+        return ("webm", "video/webm")
+    raise ImageValidationError(
+        "Formato de vídeo não suportado. Envie MP4, MOV ou WEBM."
+    )

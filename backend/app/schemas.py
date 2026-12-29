@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 import re
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
@@ -15,12 +15,21 @@ JobStatus = Literal[
     "ready",
     "failed",
 ]
-JobMode = Literal["template", "manual"]
+JobMode = Literal[
+    "template",
+    "manual",
+    "undress_still",
+    "undress_video",
+    "face_swap_photo",
+    "face_swap_video",
+    "head_swap_video",
+    "animate_photo",
+]
 
 SOURCE_KEY_PATTERN = re.compile(
     r"^uploads/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/"
     r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
-    r"\.(jpg|png|webp)$"
+    r"\.(jpg|png|webp|mp4|mov|webm)$"
 )
 
 
@@ -54,6 +63,7 @@ class UserPublic(BaseModel):
     id: UUID
     email: str
     credits: int
+    role: str = "user"
 
 
 class LogoutResponse(BaseModel):
@@ -74,9 +84,42 @@ class TemplateItem(BaseModel):
     credit_cost: int
 
 
+class AnimationTemplateItem(BaseModel):
+    id: int
+    name: str
+    price: int = 7
+    price_hd: int = 14
+    undress_before_animation: bool = False
+
+
+class DeepStripBalanceResponse(BaseModel):
+    credits: int
+
+
+class FaceSwapVideoAnalyzeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    video_key: str = Field(min_length=1, max_length=512)
+    preview: bool = False
+    version: str | None = None
+
+    @field_validator("video_key", mode="after")
+    @classmethod
+    def _validate_video_key(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not SOURCE_KEY_PATTERN.match(cleaned):
+            raise ValueError("Invalid video_key format")
+        return cleaned
+
+
+class FaceSwapVideoAnalyzeResponse(BaseModel):
+    price: float
+    duration: float
+
+
 class DetectedPerson(BaseModel):
     id: str
-    bbox: list[float]
+    bbox: list[float] = Field(default_factory=list)
     age: float | None = None
     gender: str = ""
 
@@ -88,6 +131,7 @@ class JobCreateRequest(BaseModel):
     mode: JobMode = "template"
     template_id: int | None = None
     user_prompt: str | None = Field(default=None, max_length=600)
+    params: dict[str, Any] = Field(default_factory=dict)
     consent: bool
 
     @field_validator("source_key", mode="after")
@@ -133,6 +177,12 @@ class JobSelectPersonResponse(BaseModel):
     person_id: str
 
 
+class JobRegenerateResponse(BaseModel):
+    job_id: UUID
+    status: JobStatus
+    result_frame_url: str | None = None
+
+
 class JobItem(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -149,6 +199,8 @@ class JobItem(BaseModel):
     credits_held: int = 0
     video_seed: int | None = None
     compiled_prompt: str | None = None
+    params: dict[str, Any] = Field(default_factory=dict)
+    steps: dict[str, Any] = Field(default_factory=dict)
     result_frame_url: str | None = None
     result_video_url: str | None = None
     status: JobStatus

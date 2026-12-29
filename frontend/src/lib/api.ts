@@ -6,12 +6,21 @@ export type JobStatus =
   | "ready"
   | "failed";
 
-export type JobMode = "template" | "manual";
+export type JobMode =
+  | "template"
+  | "manual"
+  | "undress_still"
+  | "undress_video"
+  | "face_swap_photo"
+  | "face_swap_video"
+  | "head_swap_video"
+  | "animate_photo";
 
 export interface UserPublic {
   id: string;
   email: string;
   credits: number;
+  role?: string;
 }
 
 export interface UploadResponse {
@@ -26,6 +35,19 @@ export interface TemplateItem {
   credit_cost: number;
 }
 
+export interface AnimationTemplateItem {
+  id: number;
+  name: string;
+  price: number;
+  price_hd: number;
+  undress_before_animation: boolean;
+}
+
+export interface FaceSwapVideoAnalyzeResponse {
+  price: number;
+  duration: number;
+}
+
 export interface DetectedPerson {
   id: string;
   bbox: number[];
@@ -38,6 +60,7 @@ export interface JobCreateInput {
   mode?: JobMode;
   template_id?: number | null;
   user_prompt?: string | null;
+  params?: Record<string, unknown>;
   consent: boolean;
 }
 
@@ -54,6 +77,12 @@ export interface JobSelectPersonResponse {
   person_id: string;
 }
 
+export interface JobRegenerateResponse {
+  job_id: string;
+  status: JobStatus;
+  result_frame_url: string | null;
+}
+
 export interface JobItem {
   id: string;
   source_key: string;
@@ -68,6 +97,8 @@ export interface JobItem {
   credits_held: number;
   video_seed: number | null;
   compiled_prompt: string | null;
+  params: Record<string, unknown>;
+  steps: Record<string, Record<string, unknown>>;
   result_frame_url: string | null;
   result_video_url: string | null;
   status: JobStatus;
@@ -226,6 +257,13 @@ export const api = {
     });
   },
 
+  getDeepStripBalance(): Promise<{ credits: number }> {
+    return apiRequest<{ credits: number }>("/v1/providers/deepstrip/balance", {
+      method: "GET",
+      cache: "no-store",
+    });
+  },
+
   listTemplates(): Promise<TemplateItem[]> {
     return apiRequest<TemplateItem[]>("/v1/templates", {
       method: "GET",
@@ -233,10 +271,45 @@ export const api = {
     });
   },
 
+  listAnimationTemplates(): Promise<AnimationTemplateItem[]> {
+    return apiRequest<AnimationTemplateItem[]>(
+      "/v1/providers/deepstrip/animation-templates",
+      {
+        method: "GET",
+        cache: "no-store",
+      }
+    );
+  },
+
+  analyzeFaceSwapVideo(
+    videoKey: string,
+    preview = false
+  ): Promise<FaceSwapVideoAnalyzeResponse> {
+    return apiRequest<FaceSwapVideoAnalyzeResponse>(
+      "/v1/providers/deepstrip/face-swap-video/analyze",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ video_key: videoKey, preview }),
+        requireCsrf: true,
+      }
+    );
+  },
+
   uploadPhoto(file: File): Promise<UploadResponse> {
     const formData = new FormData();
     formData.append("file", file);
     return apiRequest<UploadResponse>("/v1/uploads", {
+      method: "POST",
+      body: formData,
+      requireCsrf: true,
+    });
+  },
+
+  uploadVideo(file: File): Promise<UploadResponse> {
+    const formData = new FormData();
+    formData.append("file", file);
+    return apiRequest<UploadResponse>("/v1/uploads/video", {
       method: "POST",
       body: formData,
       requireCsrf: true,
@@ -252,6 +325,7 @@ export const api = {
         mode: input.mode ?? "template",
         template_id: input.template_id ?? null,
         user_prompt: input.user_prompt ?? null,
+        params: input.params ?? {},
         consent: input.consent,
       }),
       requireCsrf: true,
@@ -266,6 +340,13 @@ export const api = {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ person_id: personId }),
+      requireCsrf: true,
+    });
+  },
+
+  regenerateJobV3(jobId: string): Promise<JobRegenerateResponse> {
+    return apiRequest<JobRegenerateResponse>(`/v1/jobs/${jobId}/regenerate`, {
+      method: "POST",
       requireCsrf: true,
     });
   },

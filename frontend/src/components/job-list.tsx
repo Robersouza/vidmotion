@@ -56,6 +56,7 @@ export function JobList({
   onStatusUpdate,
 }: JobListProps) {
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [regeneratingId, setRegeneratingId] = useState<string | null>(null);
   const [selectedJob, setSelectedJob] = useState<JobItem | null>(null);
   const [detailLoadingId, setDetailLoadingId] = useState<string | null>(null);
   const [liveIds, setLiveIds] = useState<Record<string, boolean>>({});
@@ -110,6 +111,25 @@ export function JobList({
       );
     } finally {
       setDetailLoadingId(null);
+    }
+  }
+
+  async function handleRegenerateV3(jobId: string) {
+    setError(null);
+    setRegeneratingId(jobId);
+    try {
+      await api.regenerateJobV3(jobId);
+      const fresh = await api.getJob(jobId);
+      setSelectedJob(fresh);
+      await onRefresh();
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? err.detail
+          : "Não foi possível regenerar a imagem v3."
+      );
+    } finally {
+      setRegeneratingId(null);
     }
   }
 
@@ -247,6 +267,16 @@ export function JobList({
                 </div>
               )}
             </dl>
+            {selectedJob.result_frame_url && !selectedJob.result_video_url && (
+              <div className="mt-3">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={selectedJob.result_frame_url}
+                  alt="Frame gerado"
+                  className="max-h-96 rounded-md border border-border object-contain"
+                />
+              </div>
+            )}
             {selectedJob.result_video_url && (
               <div className="mt-3">
                 <video
@@ -257,6 +287,23 @@ export function JobList({
                 />
               </div>
             )}
+            {selectedJob.steps?.edit_frame?.provider_mode === "v3" &&
+              !selectedJob.steps?.edit_frame?.regenerated && (
+                <div className="mt-3 flex justify-end">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={regeneratingId === selectedJob.id}
+                    onClick={() => void handleRegenerateV3(selectedJob.id)}
+                  >
+                    {regeneratingId === selectedJob.id && (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    )}
+                    Regenerar grátis (DeepStrip v3)
+                  </Button>
+                </div>
+              )}
           </div>
         )}
 
@@ -293,6 +340,9 @@ export function JobList({
                         </span>
                         <Badge variant={statusMeta.variant}>
                           {statusMeta.label}
+                        </Badge>
+                        <Badge variant="outline" className="text-[10px]">
+                          {job.mode}
                         </Badge>
                         {isLive && (
                           <span className="inline-flex items-center gap-1 text-xs text-emerald-400">
