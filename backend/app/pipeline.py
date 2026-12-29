@@ -1253,6 +1253,170 @@ async def _execute_direct_deepstrip_mode(
     }
 
 
+async def _execute_runpod_video_swap(
+    *,
+    db: AsyncSession,
+    job: Job,
+    storage: StorageProtocol,
+    redis: Redis | None,
+    video_provider: Any,
+    read_ttl: int,
+    sleep_fn: Callable[[float], Awaitable[None]],
+) -> dict[str, Any]:
+    """Execute Face Swap or Head Swap on a reference video via RunPod GPU (0 DeepStrip credits)."""
+    mode = job.mode
+    params = dict(job.params or {})
+    video_key = str(params.get("video_key") or job.source_key)
+    face_key = str(params.get("face_key") or "")
+    if not face_key:
+        job.status = "failed"
+        job.error_code = "bad_image"
+        job.finished_at = _now_utc()
+        await db.commit()
+        await _emit_job_event(redis, job)
+        return {"job_id": str(job.id), "status": "failed", "error_code": "bad_image"}
+
+    swap_mode = "head_swap" if mode == "head_swap_video" else "face_swap"
+    trim_start = float(params.get("trim_start") or 0.0)
+    trim_end = float(params.get("trim_end") or 0.0)
+    enhance_face = bool(params.get("enhance_face", True))
+
+    started_at = _now_utc().isoformat()
+    max_retries = MAX_RETRIES_BY_STEP["direct"]
+    job.status = "running"
+    steps_map = dict(job.steps or {})
+    steps_map[mode] = {
+        "status": "running",
+        "provider": "runpod",
+        "swap_mode": swap_mode,
+        "started_at": started_at,
+    }
+    job.steps = steps_map
+    await db.commit()
+    await _emit_job_event(redis, job, progress=10, stage_label="Preparando vídeo para RunPod GPU...")
+
+    if video_key.lower().endswith(".webm"):
+        await _emit_job_event(redis, job, progress=15, stage_label="Convertendo vídeo (.webm → .mp4)...")
+    effective_video_key = await _ensure_mp4_video_key(
+        video_key=video_key, job=job, storage=storage
+    )
+    video_url = storage.presign_read(effective_video_key, ttl=read_ttl)
+    face_url = storage.presign_read(face_key, ttl=read_ttl)
+
+    await _emit_job_event(
+        redis,
+        job,
+        progress=30,
+        stage_label=(
+            "Processando Head Swap (cabeça inteira + HD) no RunPod GPU..."
+            if swap_mode == "head_swap"
+            else "Processando Face Swap (rosto + HD) no RunPod GPU..."
+        ),
+    )
+
+    attempts = 0
+    for attempt_idx in range(max_retries + 1):
+        attempts = attempt_idx + 1
+        try:
+            gen = await video_provider.swap_video(
+                video_url=video_url,
+                face_url=face_url,
+                swap_mode=swap_mode,
+                trim_start=trim_start,
+                trim_end=trim_end,
+                enhance_face=enhance_face,
+            )
+            out_video_key = build_output_video_key(user_id=job.user_id, job_id=job.id)
+            await storage.put_object(
+                key=out_video_key,
+                data=gen.video_bytes,
+                content_type=gen.content_type,
+            )
+            finished_at = _now_utc()
+            job.result_video_key = out_video_key
+            job.status = "ready"
+            job.current_step = "ready"
+            job.finished_at = finished_at
+            steps_done = dict(job.steps or {})
+            steps_done[mode] = {
+                "status": "done",
+                "provider": "runpod",
+                "swap_mode": swap_mode,
+                "attempts": attempts,
+                "provider_id": gen.provider_id,
+                "started_at": started_at,
+                "finished_at": finished_at.isoformat(),
+            }
+            job.steps = steps_done
+            await db.commit()
+            await _emit_job_event(redis, job, progress=100, stage_label="Concluído!")
+            return {
+                "job_id": str(job.id),
+                "status": "ready",
+                "current_step": "ready",
+                "result_video_key": out_video_key,
+            }
+        except PermanentError as exc:
+            finished_at = _now_utc()
+            job.status = "failed"
+            job.error_code = exc.code
+            job.finished_at = finished_at
+            steps_fail = dict(job.steps or {})
+            steps_fail[mode] = {
+                "status": "failed",
+                "provider": "runpod",
+                "attempts": attempts,
+                "error_code": exc.code,
+                "started_at": started_at,
+                "finished_at": finished_at.isoformat(),
+            }
+            job.steps = steps_fail
+            await db.commit()
+            await _emit_job_event(redis, job)
+            return {"job_id": str(job.id), "status": "failed", "error_code": exc.code}
+        except ProviderOutOfCreditsError:
+            job.status = "needs_review"
+            job.error_code = "provider_out_of_credits"
+            await _refund_held_credits(db, job, reason="refund:provider_out_of_credits")
+            await db.commit()
+            await _emit_job_event(redis, job)
+            return {
+                "job_id": str(job.id),
+                "status": "needs_review",
+                "error_code": "provider_out_of_credits",
+            }
+        except RetryableProviderError as exc:
+            logger.warning(
+                "Retryable error in RunPod video_swap",
+                extra={"job_id": str(job.id), "mode": mode, "attempt": attempts, "error": str(exc)},
+            )
+            if attempt_idx < max_retries:
+                delay = RETRY_BACKOFF_SECONDS[min(attempt_idx, len(RETRY_BACKOFF_SECONDS) - 1)]
+                await sleep_fn(delay)
+                continue
+
+    job.status = "needs_review"
+    job.error_code = "video_provider_error"
+    steps_rev = dict(job.steps or {})
+    steps_rev[mode] = {
+        "status": "needs_review",
+        "provider": "runpod",
+        "attempts": attempts,
+        "error_code": "video_provider_error",
+        "started_at": started_at,
+        "finished_at": _now_utc().isoformat(),
+    }
+    job.steps = steps_rev
+    await _refund_held_credits(db, job, reason="refund:runpod_video_swap_retries_exhausted")
+    await db.commit()
+    await _emit_job_event(redis, job)
+    return {
+        "job_id": str(job.id),
+        "status": "needs_review",
+        "error_code": "video_provider_error",
+    }
+
+
 async def advance(
     job_id: uuid.UUID | str,
     *,
@@ -1264,7 +1428,7 @@ async def advance(
     read_ttl: int = 3600,
     sleep_fn: Callable[[float], Awaitable[None]] = asyncio.sleep,
 ) -> dict[str, Any]:
-    """Idempotent job state machine supporting all M2 + M3 DeepStrip & fal.ai modes."""
+    """Idempotent job state machine supporting all M2 + M3 DeepStrip & RunPod/fal modes."""
     parsed_id = job_id if isinstance(job_id, uuid.UUID) else uuid.UUID(str(job_id))
 
     async with session_factory() as db:
@@ -1287,6 +1451,23 @@ async def advance(
                 "status": job.status,
                 "current_step": job.current_step,
             }
+
+        # RunPod GPU Face Swap / Head Swap in Video (0 DeepStrip credits)
+        if (
+            job.mode in {"face_swap_video", "head_swap_video"}
+            and str((job.params or {}).get("provider") or "").lower() == "runpod"
+            and video_provider is not None
+            and hasattr(video_provider, "swap_video")
+        ):
+            return await _execute_runpod_video_swap(
+                db=db,
+                job=job,
+                storage=storage,
+                redis=redis,
+                video_provider=video_provider,
+                read_ttl=read_ttl,
+                sleep_fn=sleep_fn,
+            )
 
         # Direct DeepStrip modes
         if job.mode not in {"template", "manual"}:

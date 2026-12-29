@@ -642,3 +642,93 @@ async def test_recreate_scene_long_raw_prompt_skips_deepstrip_and_persists_scene
     # New generated scene frame was saved to B2 under out/
     assert outcome["result_frame_key"].startswith("out/")
     assert outcome["result_video_key"].endswith("/video.mp4")
+
+
+async def test_runpod_video_swap_head_and_face_skips_deepstrip(
+    client: AsyncClient,
+    app_env: dict[str, Any],
+) -> None:
+    import base64
+
+    _, csrf = await register_and_get_csrf(client, email="rpswap@example.com")
+    headers = {"X-CSRF-Token": csrf}
+    face_key = await _upload_sample(client, csrf)
+
+    # Upload a tiny synthetic MP4 directly into storage
+    vid_key = f"uploads/{face_key.split('/')[1]}/{uuid.uuid4()}.mp4"
+    await app_env["storage"].put_object(
+        key=vid_key,
+        data=b"\x00\x00\x00\x18ftypmp42refvideo",
+        content_type="video/mp4",
+    )
+
+    resp = await client.post(
+        "/v1/jobs",
+        headers=headers,
+        json={
+            "source_key": vid_key,
+            "mode": "head_swap_video",
+            "params": {
+                "provider": "runpod",
+                "video_key": vid_key,
+                "face_key": face_key,
+                "trim_start": 0,
+                "trim_end": 5,
+                "enhance_face": True,
+            },
+            "consent": True,
+        },
+    )
+    assert resp.status_code == 201, resp.text
+    job_id = uuid.UUID(resp.json()["job_id"])
+
+    captured: list[dict[str, Any]] = []
+
+    def rp_swap_handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and request.url.path.endswith("/run"):
+            captured.append(json.loads(request.content.decode("utf-8"))["input"])
+            return httpx.Response(200, json={"id": "rp-swap-1", "status": "IN_QUEUE"})
+        if request.method == "GET" and "/status/rp-swap-1" in request.url.path:
+            return httpx.Response(
+                200,
+                json={
+                    "id": "rp-swap-1",
+                    "status": "COMPLETED",
+                    "output": {
+                        "video_base64": base64.b64encode(
+                            b"\x00\x00\x00\x18ftypmp42swapped"
+                        ).decode("ascii"),
+                        "swap_mode": "head_swap",
+                    },
+                },
+            )
+        return httpx.Response(404)
+
+    async def no_sleep(_: float) -> None:
+        return None
+
+    fake_ds = FakeDeepStrip()
+    async with httpx.AsyncClient(transport=httpx.MockTransport(rp_swap_handler)) as hc:
+        rp = RunPodVideoProvider(
+            api_key="rp-secret",
+            endpoint_id="ep-swap",
+            api_base_url="https://api.runpod.test",
+            http_client=hc,
+            sleep_fn=no_sleep,
+        )
+        outcome = await advance(
+            job_id,
+            session_factory=app_env["session_factory"],
+            storage=app_env["storage"],
+            redis=app_env["redis"],
+            deepstrip=fake_ds,
+            video_provider=rp,
+        )
+
+    assert outcome["status"] == "ready"
+    assert outcome["result_video_key"].endswith("/video.mp4")
+    assert len(fake_ds.v3_submit_calls) == 0
+    assert len(captured) == 1
+    assert captured[0]["task"] == "video_swap"
+    assert captured[0]["swap_mode"] == "head_swap"
+    assert captured[0]["enhance_face"] is True

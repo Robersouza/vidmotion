@@ -447,6 +447,84 @@ class RunPodVideoProvider:
             scene_frame_bytes=scene_frame_bytes,
         )
 
+    async def swap_video(
+        self,
+        *,
+        video_url: str,
+        face_url: str,
+        swap_mode: str = "face_swap",
+        trim_start: float = 0.0,
+        trim_end: float = 0.0,
+        enhance_face: bool = True,
+    ) -> VideoGenerationResult:
+        """Run Face Swap or Head Swap on a reference video via RunPod Serverless."""
+        run_url = f"{self._api_base_url}/{self._endpoint_id}/run"
+        payload = {
+            "input": {
+                "task": "video_swap",
+                "video_url": video_url,
+                "face_url": face_url,
+                "swap_mode": swap_mode,
+                "trim_start": float(trim_start),
+                "trim_end": float(trim_end),
+                "enhance_face": bool(enhance_face),
+            }
+        }
+        submit_resp = await self._request("POST", run_url, json_body=payload)
+        submit_data = _safe_json(submit_resp)
+        if submit_resp.status_code == 402:
+            raise ProviderOutOfCreditsError("RunPod insufficient balance")
+        if submit_resp.status_code == 429 or submit_resp.status_code >= 500:
+            raise RetryableProviderError(f"RunPod submit HTTP {submit_resp.status_code}")
+        if submit_resp.status_code not in (200, 201, 202):
+            raise RetryableProviderError(
+                f"RunPod submit error ({submit_resp.status_code}): {submit_data.get('error') or ''}"
+            )
+
+        job_id = str(submit_data.get("id") or "")
+        if not job_id:
+            raise RetryableProviderError("RunPod submit missing id")
+
+        status_url = f"{self._api_base_url}/{self._endpoint_id}/status/{job_id}"
+        deadline = time.monotonic() + self._poll_timeout
+        output: dict[str, Any] = {}
+        while True:
+            st_resp = await self._request("GET", status_url)
+            st_data = _safe_json(st_resp)
+            if st_resp.status_code == 429 or st_resp.status_code >= 500:
+                raise RetryableProviderError(f"RunPod status HTTP {st_resp.status_code}")
+            if st_resp.status_code != 200:
+                raise RetryableProviderError(f"RunPod status error ({st_resp.status_code})")
+
+            st = str(st_data.get("status") or "").upper()
+            if st == "COMPLETED":
+                raw_out = st_data.get("output")
+                output = raw_out if isinstance(raw_out, dict) else {}
+                break
+            if st in {"FAILED", "CANCELLED", "TIMED_OUT"}:
+                raise RetryableProviderError(
+                    f"RunPod video_swap {st}: {st_data.get('error') or ''}"
+                )
+            if time.monotonic() >= deadline:
+                raise RetryableProviderError("RunPod video_swap timed out")
+            await self._sleep(self._poll_interval)
+
+        if output.get("error"):
+            err_msg = str(output["error"])
+            if "no face detected" in err_msg.lower():
+                raise PermanentError("no_person", err_msg)
+            raise RetryableProviderError(f"RunPod video_swap error: {err_msg}")
+
+        video_b64 = output.get("video_base64")
+        if isinstance(video_b64, str) and video_b64:
+            return VideoGenerationResult(
+                provider_id=job_id,
+                video_url="runpod://inline",
+                video_bytes=base64.b64decode(video_b64),
+                content_type="video/mp4",
+            )
+        raise RetryableProviderError("RunPod video_swap completed without video_base64")
+
 
 def create_video_provider(settings: Settings) -> VideoProviderProtocol | None:
     """Instantiate the configured VIDEO_PROVIDER adapter (`fal` or `runpod`)."""

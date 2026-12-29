@@ -6,6 +6,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     HF_HOME=/runpod-volume/hf-cache
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
     ffmpeg \
     git \
     && rm -rf /var/lib/apt/lists/*
@@ -14,6 +15,6 @@ WORKDIR /app
 COPY requirements.txt ./
 RUN pip install --upgrade pip && pip install -r requirements.txt
 
-COPY handler.py ./
+COPY handler.py video_swap.py ./
 
 CMD ["python", "-u", "/app/handler.py"]

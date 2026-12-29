@@ -187,6 +187,12 @@ def _generate_identity_scene_frame(
 
 def handler(event: dict[str, Any]) -> dict[str, Any]:
     job_input = event.get("input") or {}
+    task = str(job_input.get("task") or "i2v").strip().lower()
+    if task == "video_swap":
+        from video_swap import run_video_swap
+
+        return run_video_swap(job_input)
+
     image_url = str(job_input.get("image_url") or "").strip()
     prompt = str(job_input.get("prompt") or "").strip()
     negative_prompt = str(job_input.get("negative_prompt") or "").strip()

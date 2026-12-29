@@ -189,11 +189,15 @@ export function UploadDropzone({
   const [undressBeforeAnim, setUndressBeforeAnim] = useState<boolean>(false);
 
   // Video Swap controls
+  const [videoSwapProvider, setVideoSwapProvider] = useState<"runpod" | "deepstrip">(
+    "runpod"
+  );
   const [videoSwapKind, setVideoSwapKind] = useState<
     "face_swap_video" | "head_swap_video"
   >("head_swap_video");
   const [trimStart, setTrimStart] = useState<number>(0);
   const [trimEnd, setTrimEnd] = useState<number>(5);
+  const [enhanceSwapFace, setEnhanceSwapFace] = useState<boolean>(true);
 
   // Undress controls
   const [undressStyle, setUndressStyle] = useState<
@@ -518,15 +522,25 @@ export function UploadDropzone({
           source_key: vidKey,
           mode: videoSwapKind,
           params:
-            videoSwapKind === "head_swap_video"
+            videoSwapProvider === "runpod"
               ? {
+                  provider: "runpod",
                   video_key: vidKey,
                   face_key: faceKey,
                   trim_start: trimStart,
                   trim_end: trimEnd,
-                  auto_start: true,
+                  enhance_face: enhanceSwapFace,
                 }
-              : { video_key: vidKey, face_key: faceKey },
+              : videoSwapKind === "head_swap_video"
+                ? {
+                    provider: "deepstrip",
+                    video_key: vidKey,
+                    face_key: faceKey,
+                    trim_start: trimStart,
+                    trim_end: trimEnd,
+                    auto_start: true,
+                  }
+                : { provider: "deepstrip", video_key: vidKey, face_key: faceKey },
           consent: true,
         };
       } else if (activeTab === "undress") {
@@ -1168,6 +1182,30 @@ export function UploadDropzone({
 
         {activeTab === "video_swap" && (
           <div className="space-y-3 rounded-xl border border-border bg-secondary/40 p-4">
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-muted-foreground">
+                Motor de Processamento
+              </label>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={videoSwapProvider === "runpod" ? "default" : "outline"}
+                  onClick={() => setVideoSwapProvider("runpod")}
+                >
+                  RunPod GPU (Centavos • 0 cr DeepStrip)
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={videoSwapProvider === "deepstrip" ? "default" : "outline"}
+                  onClick={() => setVideoSwapProvider("deepstrip")}
+                >
+                  DeepStrip (Original)
+                </Button>
+              </div>
+            </div>
+
             <div className="flex flex-wrap gap-2">
               <Button
                 type="button"
@@ -1188,32 +1226,47 @@ export function UploadDropzone({
               </Button>
             </div>
 
-            {videoSwapKind === "head_swap_video" ? (
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div className="space-y-1">
-                  <label className="text-xs font-medium">Início do recorte (s)</label>
-                  <input
-                    type="number"
-                    min={0}
-                    step={1}
-                    value={trimStart}
-                    onChange={(e) => setTrimStart(Number(e.target.value))}
-                    className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
-                  />
+            {videoSwapProvider === "runpod" || videoSwapKind === "head_swap_video" ? (
+              <div className="space-y-3">
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium">Início do recorte (s)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      step={1}
+                      value={trimStart}
+                      onChange={(e) => setTrimStart(Number(e.target.value))}
+                      className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium">
+                      Fim do recorte (1–30s de duração)
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      step={1}
+                      value={trimEnd}
+                      onChange={(e) => setTrimEnd(Number(e.target.value))}
+                      className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
+                    />
+                  </div>
                 </div>
-                <div className="space-y-1">
-                  <label className="text-xs font-medium">
-                    Fim do recorte (1–30s de duração)
+                {videoSwapProvider === "runpod" && (
+                  <label className="flex items-center gap-2 text-xs text-foreground cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={enhanceSwapFace}
+                      onChange={(e) => setEnhanceSwapFace(e.target.checked)}
+                      className="h-3.5 w-3.5 accent-primary"
+                    />
+                    <span>
+                      Restauração facial HD 512px (GFPGAN ONNX — pele, olhos e iluminação mais realistas)
+                    </span>
                   </label>
-                  <input
-                    type="number"
-                    min={1}
-                    step={1}
-                    value={trimEnd}
-                    onChange={(e) => setTrimEnd(Number(e.target.value))}
-                    className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
-                  />
-                </div>
+                )}
               </div>
             ) : (
               <div className="flex flex-wrap items-center gap-3">
