@@ -1,14 +1,18 @@
 from __future__ import annotations
 
 import logging
+from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
 from redis.asyncio import Redis
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
 from app.deps import (
     get_app_settings,
     get_current_user,
+    get_db_session,
     get_redis,
     get_storage,
     require_csrf,
@@ -20,10 +24,10 @@ from app.image_validation import (
     validate_and_strip_image,
     validate_video_bytes,
 )
-from app.models import User
+from app.models import User, UserUpload
 from app.rate_limit import enforce_sliding_window_rate_limit
-from app.redis_client import mark_upload_cached
-from app.schemas import UploadResponse
+from app.redis_client import clear_upload_cache, mark_upload_cached
+from app.schemas import GalleryItem, UploadResponse
 from app.storage import StorageProtocol
 
 logger = logging.getLogger(__name__)
@@ -41,6 +45,7 @@ async def upload_photo(
     file: UploadFile = File(...),
     current_user: User = Depends(get_current_user),
     settings: Settings = Depends(get_app_settings),
+    db: AsyncSession = Depends(get_db_session),
     redis: Redis = Depends(get_redis),
     storage: StorageProtocol = Depends(get_storage),
 ) -> UploadResponse:
@@ -79,6 +84,16 @@ async def upload_photo(
         ttl_seconds=settings.upload_cache_ttl_seconds,
     )
 
+    db.add(
+        UserUpload(
+            user_id=current_user.id,
+            object_key=object_key,
+            media_type="image",
+            filename=(file.filename or "")[:120] or None,
+        )
+    )
+    await db.commit()
+
     logger.info(
         "Photo uploaded to object storage",
         extra={
@@ -103,6 +118,7 @@ async def upload_video(
     file: UploadFile = File(...),
     current_user: User = Depends(get_current_user),
     settings: Settings = Depends(get_app_settings),
+    db: AsyncSession = Depends(get_db_session),
     redis: Redis = Depends(get_redis),
     storage: StorageProtocol = Depends(get_storage),
 ) -> UploadResponse:
@@ -141,6 +157,16 @@ async def upload_video(
         ttl_seconds=settings.upload_cache_ttl_seconds,
     )
 
+    db.add(
+        UserUpload(
+            user_id=current_user.id,
+            object_key=object_key,
+            media_type="video",
+            filename=(file.filename or "")[:120] or None,
+        )
+    )
+    await db.commit()
+
     logger.info(
         "Reference video uploaded to object storage",
         extra={
@@ -151,3 +177,63 @@ async def upload_video(
         },
     )
     return UploadResponse(key=object_key)
+
+
+@router.get("/gallery", response_model=list[GalleryItem])
+async def list_gallery(
+    media_type: str | None = Query(default=None, pattern="^(image|video)$"),
+    limit: int = Query(default=40, ge=1, le=100),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db_session),
+    storage: StorageProtocol = Depends(get_storage),
+) -> list[GalleryItem]:
+    stmt = select(UserUpload).where(UserUpload.user_id == current_user.id)
+    if media_type:
+        stmt = stmt.where(UserUpload.media_type == media_type)
+    stmt = stmt.order_by(UserUpload.created_at.desc()).limit(limit)
+
+    rows = list((await db.execute(stmt)).scalars().all())
+    return [
+        GalleryItem(
+            id=row.id,
+            key=row.object_key,
+            url=storage.generate_presigned_get_url(key=row.object_key),
+            media_type=row.media_type,  # type: ignore[arg-type]
+            filename=row.filename,
+            created_at=row.created_at,
+        )
+        for row in rows
+    ]
+
+
+@router.delete(
+    "/gallery/{upload_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(require_csrf)],
+)
+async def delete_gallery_item(
+    upload_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db_session),
+    redis: Redis = Depends(get_redis),
+    storage: StorageProtocol = Depends(get_storage),
+) -> Response:
+    row = (
+        await db.execute(
+            select(UserUpload).where(
+                UserUpload.id == upload_id,
+                UserUpload.user_id == current_user.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Gallery item not found.",
+        )
+
+    await storage.delete_object(key=row.object_key)
+    await clear_upload_cache(redis, key=row.object_key)
+    await db.delete(row)
+    await db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

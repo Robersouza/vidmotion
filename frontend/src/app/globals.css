@@ -4,24 +4,30 @@
 
 @layer base {
   :root {
-    --background: 222.2 84% 4.9%;
-    --foreground: 210 40% 98%;
-    --card: 222.2 47% 8%;
-    --card-foreground: 210 40% 98%;
-    --primary: 217.2 91.2% 59.8%;
-    --primary-foreground: 222.2 47.4% 11.2%;
-    --secondary: 217.2 32.6% 17.5%;
-    --secondary-foreground: 210 40% 98%;
-    --muted: 217.2 32.6% 14%;
-    --muted-foreground: 215 20.2% 65.1%;
-    --accent: 217.2 32.6% 17.5%;
-    --accent-foreground: 210 40% 98%;
+    /* Neon Ink dark theme */
+    --background: 267 17% 10%;        /* #1A161F */
+    --foreground: 270 25% 97%;
+    --card: 266 17% 17%;              /* #2A2433 */
+    --card-foreground: 270 25% 97%;
+    --primary: 271 91% 65%;           /* #A855F7 */
+    --primary-foreground: 0 0% 100%;
+    --secondary: 268 20% 14%;         /* #221C2A */
+    --secondary-foreground: 270 25% 97%;
+    --muted: 268 18% 16%;
+    --muted-foreground: 268 14% 68%;
+    --accent: 330 100% 59%;           /* #FF2D95 */
+    --accent-foreground: 0 0% 100%;
     --destructive: 0 72% 51%;
-    --destructive-foreground: 210 40% 98%;
-    --border: 217.2 32.6% 17.5%;
-    --input: 217.2 32.6% 20%;
-    --ring: 224.3 76.3% 48%;
-    --radius: 0.65rem;
+    --destructive-foreground: 0 0% 100%;
+    --border: 266 15% 24%;            /* #3A3345 */
+    --input: 266 15% 24%;
+    --ring: 271 91% 65%;
+    --radius: 0.9rem;
+
+    --neon-pink: #ff2d95;
+    --neon-purple: #a855f7;
+    --neon-yellow: #f5c518;
+    --neon-blue: #3b82f6;
   }
 
   * {
@@ -32,4 +38,24 @@
     @apply bg-background text-foreground antialiased;
     font-feature-settings: "rlig" 1, "calt" 1;
   }
+}
+
+.btn-neon-cta {
+  background-color: #f5c518;
+  color: #14101a;
+  font-weight: 700;
+  box-shadow: 0 0 24px rgba(245, 197, 24, 0.45);
+  transition: transform 0.15s ease, box-shadow 0.15s ease, filter 0.15s ease;
+}
+
+.btn-neon-cta:hover:not(:disabled) {
+  filter: brightness(1.06);
+  box-shadow: 0 0 32px rgba(245, 197, 24, 0.65);
+  transform: translateY(-1px);
+}
+
+.neon-brand-text {
+  background: linear-gradient(90deg, #ff2d95 0%, #a855f7 100%);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
 }

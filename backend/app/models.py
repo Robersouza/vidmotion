@@ -132,6 +132,19 @@ class Template(Base):
         server_default=text("10"),
     )
     audio_bed_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    tags: Mapped[list[str]] = mapped_column(
+        JSONBCompat,
+        nullable=False,
+        default=list,
+        server_default=text("'[]'"),
+    )
+    badge: Mapped[str | None] = mapped_column(Text, nullable=True)
+    likes_count: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+        server_default=text("0"),
+    )
     is_active: Mapped[bool] = mapped_column(
         Boolean,
         nullable=False,
@@ -275,3 +288,66 @@ class CreditLedger(Base):
     )
 
     user: Mapped[User] = relationship(back_populates="credit_entries")
+
+
+class UserUpload(Base):
+    __tablename__ = "user_uploads"
+    __table_args__ = (
+        CheckConstraint(
+            "media_type in ('image','video')",
+            name="user_uploads_media_type_check",
+        ),
+        Index("user_uploads_user_created_idx", "user_id", desc("created_at")),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+        server_default=text("gen_random_uuid()"),
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    object_key: Mapped[str] = mapped_column(Text, unique=True, nullable=False)
+    media_type: Mapped[str] = mapped_column(Text, nullable=False, default="image")
+    filename: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+        server_default=func.now(),
+    )
+
+
+class TemplateInteraction(Base):
+    __tablename__ = "template_interactions"
+    __table_args__ = (
+        Index("tpl_inter_user_tpl_idx", "user_id", "template_id", unique=True),
+    )
+
+    id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    template_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("templates.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    liked: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default=text("false"),
+    )
+    favorited: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default=text("false"),
+    )

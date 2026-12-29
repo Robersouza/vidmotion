@@ -82,6 +82,27 @@ class TemplateItem(BaseModel):
     name_pt: str
     duration_s: int
     credit_cost: int
+    tags: list[str] = Field(default_factory=list)
+    badge: str | None = None
+    likes_count: int = 0
+    liked: bool = False
+    favorited: bool = False
+
+
+class TemplateInteractionResponse(BaseModel):
+    template_id: int
+    liked: bool
+    favorited: bool
+    likes_count: int
+
+
+class GalleryItem(BaseModel):
+    id: UUID
+    key: str
+    url: str
+    media_type: Literal["image", "video"]
+    filename: str | None = None
+    created_at: datetime
 
 
 class AnimationTemplateItem(BaseModel):

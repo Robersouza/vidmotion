@@ -25,6 +25,8 @@ TEMPLATE_SEEDS: tuple[dict[str, Any], ...] = (
         "duration_s": 5,
         "credit_cost": 10,
         "audio_bed_url": None,
+        "tags": ["pov", "missionary", "classic"],
+        "badge": "hot",
         "is_active": True,
     },
     {
@@ -39,6 +41,8 @@ TEMPLATE_SEEDS: tuple[dict[str, Any], ...] = (
         "duration_s": 5,
         "credit_cost": 10,
         "audio_bed_url": None,
+        "tags": ["pov", "doggy", "intense"],
+        "badge": "popular",
         "is_active": True,
     },
     {
@@ -54,6 +58,8 @@ TEMPLATE_SEEDS: tuple[dict[str, Any], ...] = (
         "duration_s": 5,
         "credit_cost": 10,
         "audio_bed_url": None,
+        "tags": ["solo", "soft", "bed"],
+        "badge": None,
         "is_active": True,
     },
     {
@@ -69,6 +75,8 @@ TEMPLATE_SEEDS: tuple[dict[str, Any], ...] = (
         "duration_s": 5,
         "credit_cost": 10,
         "audio_bed_url": None,
+        "tags": ["pov", "cowgirl", "riding"],
+        "badge": "new",
         "is_active": True,
     },
     {
@@ -84,6 +92,8 @@ TEMPLATE_SEEDS: tuple[dict[str, Any], ...] = (
         "duration_s": 5,
         "credit_cost": 10,
         "audio_bed_url": None,
+        "tags": ["solo", "closeup", "sensual"],
+        "badge": None,
         "is_active": True,
     },
 )

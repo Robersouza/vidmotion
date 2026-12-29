@@ -33,6 +33,27 @@ export interface TemplateItem {
   name_pt: string;
   duration_s: number;
   credit_cost: number;
+  tags?: string[];
+  badge?: string | null;
+  likes_count?: number;
+  liked?: boolean;
+  favorited?: boolean;
+}
+
+export interface TemplateInteractionResponse {
+  template_id: number;
+  liked: boolean;
+  favorited: boolean;
+  likes_count: number;
+}
+
+export interface GalleryItem {
+  id: string;
+  key: string;
+  url: string;
+  media_type: "image" | "video";
+  filename: string | null;
+  created_at: string;
 }
 
 export interface AnimationTemplateItem {
@@ -268,6 +289,50 @@ export const api = {
     return apiRequest<TemplateItem[]>("/v1/templates", {
       method: "GET",
       cache: "no-store",
+    });
+  },
+
+  listPublicTemplates(): Promise<TemplateItem[]> {
+    return apiRequest<TemplateItem[]>("/v1/templates/public", {
+      method: "GET",
+      cache: "no-store",
+    });
+  },
+
+  toggleTemplateLike(templateId: number): Promise<TemplateInteractionResponse> {
+    return apiRequest<TemplateInteractionResponse>(
+      `/v1/templates/${templateId}/like`,
+      {
+        method: "POST",
+        requireCsrf: true,
+      }
+    );
+  },
+
+  toggleTemplateFavorite(
+    templateId: number
+  ): Promise<TemplateInteractionResponse> {
+    return apiRequest<TemplateInteractionResponse>(
+      `/v1/templates/${templateId}/favorite`,
+      {
+        method: "POST",
+        requireCsrf: true,
+      }
+    );
+  },
+
+  listGallery(mediaType?: "image" | "video"): Promise<GalleryItem[]> {
+    const query = mediaType ? `?media_type=${mediaType}` : "";
+    return apiRequest<GalleryItem[]>(`/v1/gallery${query}`, {
+      method: "GET",
+      cache: "no-store",
+    });
+  },
+
+  deleteGalleryItem(uploadId: string): Promise<void> {
+    return apiRequest<void>(`/v1/gallery/${uploadId}`, {
+      method: "DELETE",
+      requireCsrf: true,
     });
   },
 

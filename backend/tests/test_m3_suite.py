@@ -472,3 +472,45 @@ async def test_deepstrip_client_balance_and_animation_templates_http() -> None:
         assert await ds.get_balance() == 120
         tpls = await ds.list_animation_templates()
         assert tpls[0]["id"] == 100
+
+
+async def test_public_templates_likes_favorites_and_reusable_gallery(
+    client: AsyncClient,
+) -> None:
+    # Public catalog works without login
+    pub = await client.get("/v1/templates/public")
+    assert pub.status_code == 200
+    assert len(pub.json()) == 5
+    first_id = pub.json()[0]["id"]
+
+    _, csrf = await register_and_get_csrf(client, email="gal@example.com")
+    headers = {"X-CSRF-Token": csrf}
+
+    # Toggle like & favorite
+    like1 = await client.post(f"/v1/templates/{first_id}/like", headers=headers)
+    assert like1.status_code == 200
+    assert like1.json()["liked"] is True
+    assert like1.json()["likes_count"] == 1
+
+    fav1 = await client.post(f"/v1/templates/{first_id}/favorite", headers=headers)
+    assert fav1.status_code == 200
+    assert fav1.json()["favorited"] is True
+
+    # Upload photo -> appears in GET /v1/gallery -> delete removes it
+    up = await client.post(
+        "/v1/uploads",
+        headers=headers,
+        files={"file": ("selfie.jpg", make_jpeg_bytes(600, 600), "image/jpeg")},
+    )
+    assert up.status_code == 201
+
+    gal = await client.get("/v1/gallery?media_type=image")
+    assert gal.status_code == 200
+    items = gal.json()
+    assert len(items) == 1
+    assert items[0]["media_type"] == "image"
+    assert items[0]["filename"] == "selfie.jpg"
+
+    del_resp = await client.delete(f"/v1/gallery/{items[0]['id']}", headers=headers)
+    assert del_resp.status_code == 204
+    assert (await client.get("/v1/gallery")).json() == []
