@@ -41,6 +41,7 @@ const STATUS_META: Record<
 > = {
   queued: { label: "queued", variant: "queued" },
   running: { label: "running", variant: "running" },
+  needs_person_choice: { label: "needs_person_choice", variant: "review" },
   needs_review: { label: "needs_review", variant: "review" },
   ready: { label: "ready", variant: "ready" },
   failed: { label: "failed", variant: "destructive" },
@@ -177,8 +178,10 @@ export function JobList({
             </div>
             <dl className="mt-2 grid gap-1 sm:grid-cols-2">
               <div>
-                <dt className="text-muted-foreground">Status</dt>
-                <dd className="font-mono">{selectedJob.status}</dd>
+                <dt className="text-muted-foreground">Status / Step</dt>
+                <dd className="font-mono">
+                  {selectedJob.status} ({selectedJob.current_step})
+                </dd>
               </div>
               <div>
                 <dt className="text-muted-foreground">Chave no bucket</dt>
@@ -190,18 +193,70 @@ export function JobList({
               </div>
               <div>
                 <dt className="text-muted-foreground">URL assinada (15 min)</dt>
-                <dd className="truncate">
+                <dd className="flex flex-wrap gap-3">
                   <a
                     href={selectedJob.source_url}
                     target="_blank"
                     rel="noreferrer"
                     className="text-primary underline"
                   >
-                    Abrir imagem original
+                    Imagem original
                   </a>
+                  {selectedJob.result_frame_url && (
+                    <a
+                      href={selectedJob.result_frame_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-primary underline"
+                    >
+                      Frame editado
+                    </a>
+                  )}
+                  {selectedJob.result_video_url && (
+                    <a
+                      href={selectedJob.result_video_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-primary underline"
+                    >
+                      Baixar MP4
+                    </a>
+                  )}
                 </dd>
               </div>
+              {selectedJob.error_code && (
+                <div>
+                  <dt className="text-muted-foreground">Código de erro</dt>
+                  <dd className="font-mono text-destructive">
+                    {selectedJob.error_code}
+                  </dd>
+                </div>
+              )}
+              {selectedJob.video_seed !== null && (
+                <div>
+                  <dt className="text-muted-foreground">Seed do vídeo</dt>
+                  <dd className="font-mono">{selectedJob.video_seed}</dd>
+                </div>
+              )}
+              {selectedJob.compiled_prompt && (
+                <div className="sm:col-span-2">
+                  <dt className="text-muted-foreground">Prompt compilado</dt>
+                  <dd className="text-foreground/90">
+                    {selectedJob.compiled_prompt}
+                  </dd>
+                </div>
+              )}
             </dl>
+            {selectedJob.result_video_url && (
+              <div className="mt-3">
+                <video
+                  src={selectedJob.result_video_url}
+                  controls
+                  playsInline
+                  className="max-h-96 w-full rounded-md border border-border bg-black"
+                />
+              </div>
+            )}
           </div>
         )}
 

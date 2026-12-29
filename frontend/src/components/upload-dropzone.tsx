@@ -1,7 +1,7 @@
 "use client";
 
-import { ChangeEvent, DragEvent, useRef, useState } from "react";
-import { ImagePlus, Loader2, UploadCloud } from "lucide-react";
+import { ChangeEvent, DragEvent, useEffect, useRef, useState } from "react";
+import { ImagePlus, Loader2, UploadCloud, Users } from "lucide-react";
 
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -12,7 +12,12 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import { ApiError, api } from "@/lib/api";
+import {
+  ApiError,
+  DetectedPerson,
+  TemplateItem,
+  api,
+} from "@/lib/api";
 
 const MAX_BYTES = 12 * 1024 * 1024;
 const MIN_DIMENSION_PX = 512;
@@ -48,10 +53,44 @@ export function UploadDropzone({ onJobCreated }: UploadDropzoneProps) {
     width: number;
     height: number;
   } | null>(null);
+  const [templates, setTemplates] = useState<TemplateItem[]>([]);
+  const [selectedTemplateId, setSelectedTemplateId] = useState<number | null>(
+    null
+  );
+  const [consent, setConsent] = useState(false);
+  const [pendingPersonChoice, setPendingPersonChoice] = useState<{
+    jobId: string;
+    persons: DetectedPerson[];
+  } | null>(null);
+  const [selectingPersonId, setSelectingPersonId] = useState<string | null>(
+    null
+  );
   const [dragging, setDragging] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    async function loadTemplates() {
+      try {
+        const list = await api.listTemplates();
+        if (!active) {
+          return;
+        }
+        setTemplates(list);
+        if (list.length > 0) {
+          setSelectedTemplateId((prev) => prev ?? list[0].id);
+        }
+      } catch {
+        // Keep form usable even if templates fail to load temporarily
+      }
+    }
+    void loadTemplates();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   function clearSelection() {
     if (previewUrl) {
@@ -118,18 +157,51 @@ export function UploadDropzone({ onJobCreated }: UploadDropzoneProps) {
   }
 
   async function handleUploadAndQueue() {
-    if (!selectedFile) {
+    if (!selectedFile || !consent) {
       return;
     }
     setUploading(true);
     setError(null);
     setSuccess(null);
+    setPendingPersonChoice(null);
 
     try {
       const { key } = await api.uploadPhoto(selectedFile);
-      const { job_id } = await api.createJob(key);
+      const created = await api.createJob({
+        source_key: key,
+        mode: "template",
+        template_id: selectedTemplateId,
+        consent: true,
+      });
+
+      if (
+        created.status === "needs_person_choice" &&
+        created.persons &&
+        created.persons.length > 1
+      ) {
+        setPendingPersonChoice({
+          jobId: created.job_id,
+          persons: created.persons,
+        });
+        setSuccess(
+          "Foram detectadas múltiplas pessoas na foto. Escolha abaixo quem deve ser usada na geração."
+        );
+        await onJobCreated();
+        return;
+      }
+
+      if (created.status === "failed") {
+        setError(
+          `Job rejeitado automaticamente (${created.error_code ?? "erro"}).`
+        );
+        await onJobCreated();
+        return;
+      }
+
       clearSelection();
-      setSuccess(`Foto enviada e job ${job_id.slice(0, 8)} enfileirado (queued).`);
+      setSuccess(
+        `Foto enviada e job ${created.job_id.slice(0, 8)} enfileirado (${created.status}).`
+      );
       await onJobCreated();
     } catch (err) {
       if (err instanceof ApiError) {
@@ -139,6 +211,30 @@ export function UploadDropzone({ onJobCreated }: UploadDropzoneProps) {
       }
     } finally {
       setUploading(false);
+    }
+  }
+
+  async function handleChoosePerson(personId: string) {
+    if (!pendingPersonChoice) {
+      return;
+    }
+    setSelectingPersonId(personId);
+    setError(null);
+    try {
+      await api.selectJobPerson(pendingPersonChoice.jobId, personId);
+      const shortId = pendingPersonChoice.jobId.slice(0, 8);
+      setPendingPersonChoice(null);
+      clearSelection();
+      setSuccess(`Pessoa selecionada e job ${shortId} enfileirado.`);
+      await onJobCreated();
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? err.detail
+          : "Não foi possível confirmar a pessoa escolhida."
+      );
+    } finally {
+      setSelectingPersonId(null);
     }
   }
 
@@ -213,6 +309,76 @@ export function UploadDropzone({ onJobCreated }: UploadDropzoneProps) {
           )}
         </div>
 
+        {templates.length > 0 && (
+          <div className="space-y-2">
+            <label
+              htmlFor="template-select"
+              className="text-sm font-medium text-foreground"
+            >
+              Cena (Template)
+            </label>
+            <select
+              id="template-select"
+              value={selectedTemplateId ?? ""}
+              onChange={(e) =>
+                setSelectedTemplateId(
+                  e.target.value ? Number(e.target.value) : null
+                )
+              }
+              className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground"
+            >
+              {templates.map((tpl) => (
+                <option key={tpl.id} value={tpl.id}>
+                  {tpl.name_pt} — {tpl.duration_s}s ({tpl.credit_cost} créditos)
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+
+        <label className="flex items-start gap-2 text-xs text-muted-foreground cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={consent}
+            onChange={(e) => setConsent(e.target.checked)}
+            className="mt-0.5 h-4 w-4 rounded border-border"
+          />
+          <span>
+            Confirmo que a pessoa retratada na foto tem mais de 18 anos e possuo
+            autorização para gerar este conteúdo.
+          </span>
+        </label>
+
+        {pendingPersonChoice && (
+          <div className="rounded-lg border border-primary/40 bg-primary/5 p-4 space-y-3">
+            <div className="flex items-center gap-2 text-sm font-medium">
+              <Users className="h-4 w-4 text-primary" />
+              Selecione a pessoa para continuar o job{" "}
+              {pendingPersonChoice.jobId.slice(0, 8)}
+            </div>
+            <div className="grid gap-2 sm:grid-cols-2">
+              {pendingPersonChoice.persons.map((person, idx) => (
+                <Button
+                  key={person.id}
+                  type="button"
+                  variant="outline"
+                  className="justify-between"
+                  disabled={selectingPersonId !== null}
+                  onClick={() => void handleChoosePerson(person.id)}
+                >
+                  <span>
+                    Pessoa #{idx + 1} ({person.gender || "indefinido"}
+                    {person.age !== null ? `, ~${Math.round(person.age)} anos` : ""})
+                  </span>
+                  {selectingPersonId === person.id && (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  )}
+                </Button>
+              ))}
+            </div>
+          </div>
+        )}
+
         <div className="flex items-center justify-end gap-3">
           {selectedFile && (
             <Button
@@ -227,7 +393,7 @@ export function UploadDropzone({ onJobCreated }: UploadDropzoneProps) {
           <Button
             type="button"
             onClick={handleUploadAndQueue}
-            disabled={!selectedFile || uploading}
+            disabled={!selectedFile || !consent || uploading}
           >
             {uploading && <Loader2 className="h-4 w-4 animate-spin" />}
             Enviar e enfileirar job

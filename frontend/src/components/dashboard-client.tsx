@@ -90,7 +90,13 @@ export function DashboardClient() {
 
   async function handleJobCreated() {
     setPage(1);
-    await fetchJobs(1);
+    await Promise.all([
+      fetchJobs(1),
+      api
+        .getMe()
+        .then(setUser)
+        .catch(() => undefined),
+    ]);
   }
 
   function handleStatusUpdate(jobId: string, nextStatus: JobStatus | "deleted") {
@@ -156,7 +162,7 @@ export function DashboardClient() {
             </span>
             <span>VidMotion</span>
             <Badge variant="outline" className="ml-1 text-[11px]">
-              Fase 1
+              Fase 2
             </Badge>
           </Link>
 

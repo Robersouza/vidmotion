@@ -1,9 +1,12 @@
 export type JobStatus =
   | "queued"
   | "running"
+  | "needs_person_choice"
   | "needs_review"
   | "ready"
   | "failed";
+
+export type JobMode = "template" | "manual";
 
 export interface UserPublic {
   id: string;
@@ -15,14 +18,58 @@ export interface UploadResponse {
   key: string;
 }
 
+export interface TemplateItem {
+  id: number;
+  slug: string;
+  name_pt: string;
+  duration_s: number;
+  credit_cost: number;
+}
+
+export interface DetectedPerson {
+  id: string;
+  bbox: number[];
+  age: number | null;
+  gender: string;
+}
+
+export interface JobCreateInput {
+  source_key: string;
+  mode?: JobMode;
+  template_id?: number | null;
+  user_prompt?: string | null;
+  consent: boolean;
+}
+
 export interface JobCreateResponse {
   job_id: string;
+  status: JobStatus;
+  error_code?: string | null;
+  persons?: DetectedPerson[] | null;
+}
+
+export interface JobSelectPersonResponse {
+  job_id: string;
+  status: JobStatus;
+  person_id: string;
 }
 
 export interface JobItem {
   id: string;
   source_key: string;
   source_url: string;
+  mode: JobMode;
+  template_id: number | null;
+  current_step: string;
+  source_faces: number;
+  person_id: string | null;
+  estimated_age: number | null;
+  consent_at: string | null;
+  credits_held: number;
+  video_seed: number | null;
+  compiled_prompt: string | null;
+  result_frame_url: string | null;
+  result_video_url: string | null;
   status: JobStatus;
   error_code: string | null;
   created_at: string;
@@ -41,6 +88,7 @@ export interface JobListResponse {
 export interface JobEventPayload {
   job_id: string;
   status: JobStatus | "deleted";
+  current_step?: string;
   error_code: string | null;
   created_at?: string;
   finished_at?: string | null;
@@ -178,6 +226,13 @@ export const api = {
     });
   },
 
+  listTemplates(): Promise<TemplateItem[]> {
+    return apiRequest<TemplateItem[]>("/v1/templates", {
+      method: "GET",
+      cache: "no-store",
+    });
+  },
+
   uploadPhoto(file: File): Promise<UploadResponse> {
     const formData = new FormData();
     formData.append("file", file);
@@ -188,11 +243,29 @@ export const api = {
     });
   },
 
-  createJob(sourceKey: string): Promise<JobCreateResponse> {
+  createJob(input: JobCreateInput): Promise<JobCreateResponse> {
     return apiRequest<JobCreateResponse>("/v1/jobs", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ source_key: sourceKey }),
+      body: JSON.stringify({
+        source_key: input.source_key,
+        mode: input.mode ?? "template",
+        template_id: input.template_id ?? null,
+        user_prompt: input.user_prompt ?? null,
+        consent: input.consent,
+      }),
+      requireCsrf: true,
+    });
+  },
+
+  selectJobPerson(
+    jobId: string,
+    personId: string
+  ): Promise<JobSelectPersonResponse> {
+    return apiRequest<JobSelectPersonResponse>(`/v1/jobs/${jobId}/person`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ person_id: personId }),
       requireCsrf: true,
     });
   },
