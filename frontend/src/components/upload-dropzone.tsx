@@ -153,6 +153,7 @@ export function UploadDropzone({
   // Reference video input
   const videoRef = useRef<HTMLInputElement | null>(null);
   const [videoFile, setVideoFile] = useState<File | null>(null);
+  const [videoPreview, setVideoPreview] = useState<string | null>(null);
   const [uploadedVideoKey, setUploadedVideoKey] = useState<string | null>(null);
   const [videoAnalysis, setVideoAnalysis] =
     useState<FaceSwapVideoAnalyzeResponse | null>(null);
@@ -286,8 +287,12 @@ export function UploadDropzone({
       setFaceKeyFromGallery(item.key);
       setFacePreview(item.url);
     } else if (galleryPickerTarget === "video") {
+      if (videoPreview && videoPreview.startsWith("blob:")) {
+        URL.revokeObjectURL(videoPreview);
+      }
       setVideoFile(null);
       setUploadedVideoKey(item.key);
+      setVideoPreview(item.url);
       setVideoAnalysis(null);
     }
     setGalleryPickerTarget(null);
@@ -341,7 +346,11 @@ export function UploadDropzone({
       setError("Vídeo excede o limite de 100 MB.");
       return;
     }
+    if (videoPreview && videoPreview.startsWith("blob:")) {
+      URL.revokeObjectURL(videoPreview);
+    }
     setVideoFile(file);
+    setVideoPreview(URL.createObjectURL(file));
   }
 
   async function handleAnalyzeVideo() {
@@ -673,14 +682,34 @@ export function UploadDropzone({
                   className="hidden"
                   onChange={handleVideoSelect}
                 />
-                <Film className="h-8 w-8 text-primary" />
-                <p className="mt-2 text-xs font-medium">
-                  {videoFile
-                    ? `${videoFile.name} (${(videoFile.size / (1024 * 1024)).toFixed(1)} MB)`
-                    : uploadedVideoKey
-                      ? `Vídeo da Galeria selecionado`
-                      : "Selecionar vídeo referência (MP4/MOV/WEBM até 100 MB)"}
-                </p>
+                {videoPreview ? (
+                  <div className="flex flex-col items-center gap-2">
+                    <video
+                      src={videoPreview}
+                      autoPlay
+                      loop
+                      muted
+                      playsInline
+                      className="max-h-40 rounded-lg border border-border bg-black object-contain"
+                    />
+                    <span className="text-xs text-muted-foreground">
+                      {videoFile
+                        ? `${videoFile.name} (${(videoFile.size / (1024 * 1024)).toFixed(1)} MB)`
+                        : "Vídeo selecionado da Galeria"}
+                    </span>
+                  </div>
+                ) : (
+                  <>
+                    <Film className="h-8 w-8 text-primary" />
+                    <p className="mt-2 text-xs font-medium">
+                      {videoFile
+                        ? `${videoFile.name} (${(videoFile.size / (1024 * 1024)).toFixed(1)} MB)`
+                        : uploadedVideoKey
+                          ? "Vídeo da Galeria selecionado"
+                          : "Selecionar vídeo referência (MP4/MOV/WEBM até 100 MB)"}
+                    </p>
+                  </>
+                )}
               </div>
               <Button
                 type="button"
