@@ -73,19 +73,25 @@ def _transcode_webm_to_mp4_sync(webm_bytes: bytes) -> bytes:
                 "-loglevel",
                 "error",
                 "-threads",
-                "2",
+                "1",
                 "-i",
                 in_path,
                 "-map",
                 "0:v:0",
                 "-map",
                 "0:a:0?",
+                "-filter_threads",
+                "1",
                 "-vf",
-                "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+                "scale='min(1280,trunc(iw/2)*2)':'-2'",
                 "-c:v",
                 "libx264",
                 "-preset",
                 "ultrafast",
+                "-tune",
+                "zerolatency",
+                "-x264-params",
+                "rc-lookahead=0:threads=1:ref=1:bframes=0",
                 "-crf",
                 "23",
                 "-pix_fmt",
@@ -117,14 +123,24 @@ async def _ensure_mp4_video_key(
     job: Job,
     storage: StorageProtocol,
 ) -> str:
-    """If input reference video is .webm and ffmpeg is available, transcode to .mp4 in B2."""
+    """If input reference video is .webm and ffmpeg is available, transcode to .mp4 in B2.
+
+    Falls back to the original .webm key if ffmpeg cannot transcode within container RAM.
+    """
     if not video_key.lower().endswith(".webm"):
         return video_key
     if not shutil.which("ffmpeg"):
         return video_key
     raw_webm = await storage.get_object(key=video_key)
-    async with FFMPEG_SEMAPHORE:
-        mp4_bytes = await asyncio.to_thread(_transcode_webm_to_mp4_sync, raw_webm)
+    try:
+        async with FFMPEG_SEMAPHORE:
+            mp4_bytes = await asyncio.to_thread(_transcode_webm_to_mp4_sync, raw_webm)
+    except Exception as exc:
+        logger.warning(
+            "ffmpeg webm->mp4 skipped; falling back to original .webm URL",
+            extra={"job_id": str(job.id), "error": str(exc)},
+        )
+        return video_key
     converted_key = f"out/{job.user_id}/{job.id}/input_converted.mp4"
     await storage.put_object(
         key=converted_key,
