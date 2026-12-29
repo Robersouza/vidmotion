@@ -27,8 +27,9 @@ JobMode = Literal[
 ]
 
 SOURCE_KEY_PATTERN = re.compile(
-    r"^uploads/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/"
+    r"^(uploads/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/"
     r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
+    r"|templates/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})"
     r"\.(jpg|png|webp|mp4|mov|webm)$"
 )
 
@@ -87,6 +88,47 @@ class TemplateItem(BaseModel):
     likes_count: int = 0
     liked: bool = False
     favorited: bool = False
+    preview_key: str | None = None
+    preview_url: str | None = None
+    reference_video_key: str | None = None
+    prompt_base: str | None = None
+
+
+class TemplateAdminCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    slug: str = Field(min_length=2, max_length=80, pattern=r"^[a-z0-9-]+$")
+    name_pt: str = Field(min_length=2, max_length=120)
+    prompt_base: str = Field(min_length=5, max_length=1200)
+    negative_prompt: str | None = Field(default=None, max_length=1000)
+    duration_s: int = Field(default=5, ge=3, le=10)
+    credit_cost: int = Field(default=10, ge=0, le=1000)
+    tags: list[str] = Field(default_factory=list)
+    badge: str | None = Field(default=None, max_length=24)
+    preview_key: str | None = Field(default=None, max_length=512)
+    reference_video_key: str | None = Field(default=None, max_length=512)
+    is_active: bool = True
+
+
+class TemplateAdminUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name_pt: str | None = Field(default=None, min_length=2, max_length=120)
+    prompt_base: str | None = Field(default=None, min_length=5, max_length=1200)
+    negative_prompt: str | None = Field(default=None, max_length=1000)
+    duration_s: int | None = Field(default=None, ge=3, le=10)
+    credit_cost: int | None = Field(default=None, ge=0, le=1000)
+    tags: list[str] | None = None
+    badge: str | None = Field(default=None, max_length=24)
+    preview_key: str | None = Field(default=None, max_length=512)
+    reference_video_key: str | None = Field(default=None, max_length=512)
+    is_active: bool | None = None
+
+
+class AdminMediaUploadResponse(BaseModel):
+    key: str
+    url: str
+    media_type: Literal["image", "video"]
 
 
 class TemplateInteractionResponse(BaseModel):

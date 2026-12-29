@@ -14,11 +14,13 @@ import {
   Home,
   Loader2,
   LogOut,
+  Settings2,
   Sparkles,
   Trash2,
   Wand2,
 } from "lucide-react";
 
+import { AdminCatalogPanel } from "@/components/admin-catalog-panel";
 import { JobList } from "@/components/job-list";
 import { StudioTab, UploadDropzone } from "@/components/upload-dropzone";
 import { Alert } from "@/components/ui/alert";
@@ -32,6 +34,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import {
+  AnimationTemplateItem,
   ApiError,
   GalleryItem,
   JobListResponse,
@@ -41,7 +44,7 @@ import {
   api,
 } from "@/lib/api";
 
-type DashboardSection = "studio" | "catalog" | "gallery" | "history";
+type DashboardSection = "studio" | "catalog" | "gallery" | "history" | "admin_catalog";
 
 const PAGE_LIMIT = 10;
 
@@ -55,6 +58,8 @@ export function DashboardClient() {
   const [section, setSection] = useState<DashboardSection>("studio");
   const [studioTab, setStudioTab] = useState<StudioTab>("fal_i2v");
   const [selectedTemplateId, setSelectedTemplateId] = useState<number | null>(null);
+  const [selectedAnimTemplateId, setSelectedAnimTemplateId] = useState<number | null>(null);
+  const [selectedRefVideoKey, setSelectedRefVideoKey] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [page, setPage] = useState(1);
@@ -63,7 +68,10 @@ export function DashboardClient() {
   const [pageError, setPageError] = useState<string | null>(null);
 
   const [templates, setTemplates] = useState<TemplateItem[]>([]);
-  const [catalogFilter, setCatalogFilter] = useState<"all" | "liked" | "favorited">("all");
+  const [animTemplates, setAnimTemplates] = useState<AnimationTemplateItem[]>([]);
+  const [catalogFilter, setCatalogFilter] = useState<
+    "all" | "fal" | "animate" | "swap" | "liked" | "favorited"
+  >("all");
 
   const [gallery, setGallery] = useState<GalleryItem[]>([]);
   const [galleryLoading, setGalleryLoading] = useState(false);
@@ -146,6 +154,12 @@ export function DashboardClient() {
           .listTemplates()
           .then((list) => {
             if (active) setTemplates(list);
+          })
+          .catch(() => undefined);
+        api
+          .listAnimationTemplates()
+          .then((list) => {
+            if (active) setAnimTemplates(list);
           })
           .catch(() => undefined);
         await fetchJobs(1);
@@ -281,10 +295,15 @@ export function DashboardClient() {
   }
 
   const filteredTemplates = templates.filter((t) => {
+    if (catalogFilter === "animate") return false;
+    if (catalogFilter === "swap") return Boolean(t.reference_video_key);
     if (catalogFilter === "liked") return Boolean(t.liked);
     if (catalogFilter === "favorited") return Boolean(t.favorited);
     return true;
   });
+
+  const showAnimTemplates =
+    catalogFilter === "all" || catalogFilter === "animate";
 
   const studioShortcuts: { id: StudioTab; label: string; badge?: string }[] = [
     { id: "fal_i2v", label: "Imagem → Vídeo", badge: "HOT" },
@@ -353,6 +372,9 @@ export function DashboardClient() {
               { id: "catalog" as const, label: "Catálogo de Cenas", icon: Sparkles },
               { id: "gallery" as const, label: "Minha Galeria", icon: FolderOpen },
               { id: "history" as const, label: "Histórico de Jobs", icon: History },
+              ...(user?.role === "admin"
+                ? [{ id: "admin_catalog" as const, label: "Admin Catálogo", icon: Settings2 }]
+                : []),
             ].map((nav) => {
               const active = section === nav.id;
               return (
@@ -500,6 +522,8 @@ export function DashboardClient() {
                 activeTab={studioTab}
                 onTabChange={setStudioTab}
                 initialTemplateId={selectedTemplateId}
+                initialAnimTemplateId={selectedAnimTemplateId}
+                initialRefVideoKey={selectedRefVideoKey}
               />
               <JobList
                 data={jobsData}
@@ -521,8 +545,17 @@ export function DashboardClient() {
                     Curta, favorite ou clique em qualquer cena para abrir direto no estúdio.
                   </CardDescription>
                 </div>
-                <div className="flex gap-1.5">
-                  {(["all", "liked", "favorited"] as const).map((f) => (
+                <div className="flex flex-wrap gap-1.5">
+                  {(
+                    [
+                      ["all", "Todos"],
+                      ["fal", `fal.ai I2V (${templates.length})`],
+                      ["animate", `DeepStrip Animate (${animTemplates.length})`],
+                      ["swap", "Swap em Vídeo"],
+                      ["liked", "Curtidas"],
+                      ["favorited", "Favoritos"],
+                    ] as const
+                  ).map(([f, label]) => (
                     <Button
                       key={f}
                       type="button"
@@ -530,85 +563,174 @@ export function DashboardClient() {
                       variant={catalogFilter === f ? "default" : "outline"}
                       onClick={() => setCatalogFilter(f)}
                     >
-                      {f === "all"
-                        ? "Todos"
-                        : f === "liked"
-                          ? "Curtidas"
-                          : "Favoritos"}
+                      {label}
                     </Button>
                   ))}
                 </div>
               </CardHeader>
-              <CardContent>
-                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                  {filteredTemplates.map((tpl) => (
-                    <div
-                      key={tpl.id}
-                      className="flex flex-col justify-between rounded-xl border border-border bg-secondary/50 p-4"
-                    >
-                      <div>
-                        <div className="flex items-center justify-between">
-                          <span className="text-xs font-semibold text-[#FF2D95]">
-                            {tpl.credit_cost} cr • {tpl.duration_s}s
-                          </span>
-                          <div className="flex items-center gap-1.5">
-                            <button
+              <CardContent className="space-y-6">
+                {filteredTemplates.length > 0 && (
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                    {filteredTemplates.map((tpl) => {
+                      const isVideoPreview = Boolean(
+                        tpl.preview_key && /\.(mp4|webm|mov)$/i.test(tpl.preview_key)
+                      );
+                      return (
+                        <div
+                          key={tpl.id}
+                          className="flex flex-col justify-between overflow-hidden rounded-xl border border-border bg-secondary/50"
+                        >
+                          {tpl.preview_url && (
+                            <div className="relative h-44 w-full bg-black">
+                              {isVideoPreview ? (
+                                <video
+                                  src={tpl.preview_url}
+                                  autoPlay
+                                  loop
+                                  muted
+                                  playsInline
+                                  className="h-full w-full object-cover"
+                                />
+                              ) : (
+                                /* eslint-disable-next-line @next/next/no-img-element */
+                                <img
+                                  src={tpl.preview_url}
+                                  alt={tpl.name_pt}
+                                  className="h-full w-full object-cover"
+                                />
+                              )}
+                            </div>
+                          )}
+                          <div className="flex flex-1 flex-col justify-between p-4">
+                            <div>
+                              <div className="flex items-center justify-between">
+                                <span className="text-xs font-semibold text-[#FF2D95]">
+                                  {tpl.credit_cost} cr • {tpl.duration_s}s
+                                </span>
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleToggleLike(tpl.id)}
+                                    className="inline-flex items-center gap-1 rounded-full bg-card px-2 py-1 text-xs hover:text-[#FF2D95]"
+                                  >
+                                    <Heart
+                                      className={`h-3.5 w-3.5 ${
+                                        tpl.liked ? "fill-[#FF2D95] text-[#FF2D95]" : ""
+                                      }`}
+                                    />
+                                    {tpl.likes_count ?? 0}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleToggleFavorite(tpl.id)}
+                                    className="inline-flex items-center rounded-full bg-card p-1 hover:text-[#F5C518]"
+                                  >
+                                    <Bookmark
+                                      className={`h-3.5 w-3.5 ${
+                                        tpl.favorited
+                                          ? "fill-[#F5C518] text-[#F5C518]"
+                                          : ""
+                                      }`}
+                                    />
+                                  </button>
+                                </div>
+                              </div>
+                              <h3 className="mt-2 font-bold text-sm">{tpl.name_pt}</h3>
+                              <div className="mt-2 flex flex-wrap gap-1">
+                                {(tpl.tags ?? []).map((tag) => (
+                                  <span
+                                    key={tag}
+                                    className="rounded bg-card px-1.5 py-0.5 text-[10px] text-muted-foreground"
+                                  >
+                                    #{tag}
+                                  </span>
+                                ))}
+                              </div>
+                            </div>
+                            <Button
                               type="button"
-                              onClick={() => void handleToggleLike(tpl.id)}
-                              className="inline-flex items-center gap-1 rounded-full bg-card px-2 py-1 text-xs hover:text-[#FF2D95]"
+                              size="sm"
+                              className="mt-4 w-full"
+                              onClick={() => {
+                                if (tpl.reference_video_key) {
+                                  setSelectedRefVideoKey(tpl.reference_video_key);
+                                  setStudioTab("video_swap");
+                                } else {
+                                  setSelectedTemplateId(tpl.id);
+                                  setStudioTab("fal_i2v");
+                                }
+                                setSection("studio");
+                              }}
                             >
-                              <Heart
-                                className={`h-3.5 w-3.5 ${
-                                  tpl.liked ? "fill-[#FF2D95] text-[#FF2D95]" : ""
-                                }`}
-                              />
-                              {tpl.likes_count ?? 0}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void handleToggleFavorite(tpl.id)}
-                              className="inline-flex items-center rounded-full bg-card p-1 hover:text-[#F5C518]"
-                            >
-                              <Bookmark
-                                className={`h-3.5 w-3.5 ${
-                                  tpl.favorited
-                                    ? "fill-[#F5C518] text-[#F5C518]"
-                                    : ""
-                                }`}
-                              />
-                            </button>
+                              <Wand2 className="h-3.5 w-3.5" />
+                              {tpl.reference_video_key
+                                ? "Usar no Swap em Vídeo"
+                                : "Usar no Estúdio"}
+                            </Button>
                           </div>
                         </div>
-                        <h3 className="mt-2 font-bold text-sm">{tpl.name_pt}</h3>
-                        <div className="mt-2 flex flex-wrap gap-1">
-                          {(tpl.tags ?? []).map((tag) => (
-                            <span
-                              key={tag}
-                              className="rounded bg-card px-1.5 py-0.5 text-[10px] text-muted-foreground"
-                            >
-                              #{tag}
-                            </span>
-                          ))}
+                      );
+                    })}
+                  </div>
+                )}
+
+                {showAnimTemplates && animTemplates.length > 0 && (
+                  <div className="space-y-3">
+                    <h3 className="text-sm font-bold text-muted-foreground">
+                      DeepStrip Animate Photo ({animTemplates.length} cenas prontas)
+                    </h3>
+                    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                      {animTemplates.map((at) => (
+                        <div
+                          key={at.id}
+                          className="flex flex-col justify-between rounded-xl border border-border bg-secondary/50 p-3.5"
+                        >
+                          <div>
+                            <div className="flex items-center justify-between text-[11px]">
+                              <span className="font-mono text-muted-foreground">
+                                #{at.id}
+                              </span>
+                              <span className="font-semibold text-[#FF2D95]">
+                                {at.price} cr SD / {at.price_hd} cr HD
+                              </span>
+                            </div>
+                            <div className="mt-1.5 font-bold text-sm">{at.name}</div>
+                            {at.undress_before_animation && (
+                              <span className="mt-1 inline-block rounded bg-primary/15 px-1.5 py-0.5 text-[10px] text-primary">
+                                Suporta Undress v3 prévio
+                              </span>
+                            )}
+                          </div>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="mt-3 w-full"
+                            onClick={() => {
+                              setSelectedAnimTemplateId(at.id);
+                              setStudioTab("animate_photo");
+                              setSection("studio");
+                            }}
+                          >
+                            Animar foto
+                          </Button>
                         </div>
-                      </div>
-                      <Button
-                        type="button"
-                        size="sm"
-                        className="mt-4 w-full"
-                        onClick={() => {
-                          setSelectedTemplateId(tpl.id);
-                          setStudioTab("fal_i2v");
-                          setSection("studio");
-                        }}
-                      >
-                        <Wand2 className="h-3.5 w-3.5" />
-                        Usar no Estúdio
-                      </Button>
+                      ))}
                     </div>
-                  ))}
-                </div>
+                  </div>
+                )}
               </CardContent>
             </Card>
+          )}
+
+          {section === "admin_catalog" && user?.role === "admin" && (
+            <AdminCatalogPanel
+              templates={templates}
+              onChanged={async () => {
+                const fresh = await api.listTemplates();
+                setTemplates(fresh);
+              }}
+            />
           )}
 
           {section === "gallery" && (

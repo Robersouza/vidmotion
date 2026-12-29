@@ -163,7 +163,8 @@ async def create_job(
     deepstrip: DeepStripProtocol | None = Depends(get_deepstrip),
 ) -> JobCreateResponse | JSONResponse:
     expected_prefix = f"uploads/{current_user.id}/"
-    if not payload.source_key.startswith(expected_prefix):
+    is_shared_template_media = payload.source_key.startswith("templates/")
+    if not payload.source_key.startswith(expected_prefix) and not is_shared_template_media:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Source key does not belong to the authenticated user.",
@@ -212,13 +213,18 @@ async def create_job(
         extra_key = params.get(key_field)
         if extra_key:
             extra_key_str = str(extra_key).strip()
-            if not extra_key_str.startswith(expected_prefix):
+            is_tpl_video = key_field == "video_key" and extra_key_str.startswith("templates/")
+            if not extra_key_str.startswith(expected_prefix) and not is_tpl_video:
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail=f"{key_field} does not belong to the authenticated user.",
                 )
-            extra_exists = await is_upload_cached(
-                redis, key=extra_key_str, user_id=str(current_user.id)
+            extra_exists = (
+                False
+                if is_tpl_video
+                else await is_upload_cached(
+                    redis, key=extra_key_str, user_id=str(current_user.id)
+                )
             )
             if not extra_exists:
                 extra_exists = await storage.head_object(key=extra_key_str)

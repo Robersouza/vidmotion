@@ -514,3 +514,85 @@ async def test_public_templates_likes_favorites_and_reusable_gallery(
     del_resp = await client.delete(f"/v1/gallery/{items[0]['id']}", headers=headers)
     assert del_resp.status_code == 204
     assert (await client.get("/v1/gallery")).json() == []
+
+
+async def test_admin_template_crud_and_media_upload(
+    client: AsyncClient,
+    app_env: dict[str, Any],
+) -> None:
+    user_data, csrf = await register_and_get_csrf(client, email="catadmin@example.com")
+    headers = {"X-CSRF-Token": csrf}
+
+    # Non-admin rejected with 403
+    denied = await client.post(
+        "/v1/admin/templates",
+        headers=headers,
+        json={
+            "slug": "vip-scene",
+            "name_pt": "Cena VIP",
+            "prompt_base": "POV mulher {body_desc} cena vip",
+        },
+    )
+    assert denied.status_code == 403
+
+    # Promote to admin
+    async with app_env["session_factory"]() as db:
+        u = (
+            await db.execute(select(User).where(User.id == uuid.UUID(user_data["id"])))
+        ).scalar_one()
+        u.role = "admin"
+        await db.commit()
+
+    # Upload preview image & reference video to B2
+    up_img = await client.post(
+        "/v1/admin/templates/upload-media",
+        headers=headers,
+        files={"file": ("cover.jpg", make_jpeg_bytes(600, 600), "image/jpeg")},
+    )
+    assert up_img.status_code == 201
+    assert up_img.json()["media_type"] == "image"
+    preview_key = up_img.json()["key"]
+
+    up_vid = await client.post(
+        "/v1/admin/templates/upload-media",
+        headers=headers,
+        files={"file": ("ref.mp4", make_mp4_bytes(), "video/mp4")},
+    )
+    assert up_vid.status_code == 201
+    assert up_vid.json()["media_type"] == "video"
+    ref_key = up_vid.json()["key"]
+
+    # Create template
+    created = await client.post(
+        "/v1/admin/templates",
+        headers=headers,
+        json={
+            "slug": "vip-scene",
+            "name_pt": "Cena VIP",
+            "prompt_base": "POV mulher {body_desc} cena vip",
+            "duration_s": 5,
+            "credit_cost": 15,
+            "tags": ["vip", "pov"],
+            "badge": "hot",
+            "preview_key": preview_key,
+            "reference_video_key": ref_key,
+        },
+    )
+    assert created.status_code == 201
+    tpl_id = created.json()["id"]
+    assert created.json()["preview_url"] is not None
+    assert created.json()["reference_video_key"] == ref_key
+
+    # Update template
+    upd = await client.put(
+        f"/v1/admin/templates/{tpl_id}",
+        headers=headers,
+        json={"name_pt": "Cena VIP Atualizada", "credit_cost": 12},
+    )
+    assert upd.status_code == 200
+    assert upd.json()["name_pt"] == "Cena VIP Atualizada"
+    assert upd.json()["credit_cost"] == 12
+
+    # Delete template
+    rm = await client.delete(f"/v1/admin/templates/{tpl_id}", headers=headers)
+    assert rm.status_code == 204

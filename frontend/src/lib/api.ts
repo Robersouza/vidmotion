@@ -38,6 +38,30 @@ export interface TemplateItem {
   likes_count?: number;
   liked?: boolean;
   favorited?: boolean;
+  preview_key?: string | null;
+  preview_url?: string | null;
+  reference_video_key?: string | null;
+  prompt_base?: string | null;
+}
+
+export interface TemplateAdminCreateInput {
+  slug: string;
+  name_pt: string;
+  prompt_base: string;
+  negative_prompt?: string | null;
+  duration_s?: number;
+  credit_cost?: number;
+  tags?: string[];
+  badge?: string | null;
+  preview_key?: string | null;
+  reference_video_key?: string | null;
+  is_active?: boolean;
+}
+
+export interface AdminMediaUploadResponse {
+  key: string;
+  url: string;
+  media_type: "image" | "video";
 }
 
 export interface TemplateInteractionResponse {
@@ -331,6 +355,47 @@ export const api = {
 
   deleteGalleryItem(uploadId: string): Promise<void> {
     return apiRequest<void>(`/v1/gallery/${uploadId}`, {
+      method: "DELETE",
+      requireCsrf: true,
+    });
+  },
+
+  uploadAdminTemplateMedia(file: File): Promise<AdminMediaUploadResponse> {
+    const formData = new FormData();
+    formData.append("file", file);
+    return apiRequest<AdminMediaUploadResponse>(
+      "/v1/admin/templates/upload-media",
+      {
+        method: "POST",
+        body: formData,
+        requireCsrf: true,
+      }
+    );
+  },
+
+  createAdminTemplate(input: TemplateAdminCreateInput): Promise<TemplateItem> {
+    return apiRequest<TemplateItem>("/v1/admin/templates", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+      requireCsrf: true,
+    });
+  },
+
+  updateAdminTemplate(
+    templateId: number,
+    input: Partial<TemplateAdminCreateInput>
+  ): Promise<TemplateItem> {
+    return apiRequest<TemplateItem>(`/v1/admin/templates/${templateId}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+      requireCsrf: true,
+    });
+  },
+
+  deleteAdminTemplate(templateId: number): Promise<void> {
+    return apiRequest<void>(`/v1/admin/templates/${templateId}`, {
       method: "DELETE",
       requireCsrf: true,
     });

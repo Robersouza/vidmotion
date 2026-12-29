@@ -68,6 +68,8 @@ interface UploadDropzoneProps {
   activeTab?: StudioTab;
   onTabChange?: (tab: StudioTab) => void;
   initialTemplateId?: number | null;
+  initialAnimTemplateId?: number | null;
+  initialRefVideoKey?: string | null;
 }
 
 async function compressImageIfNeeded(file: File): Promise<File> {
@@ -121,6 +123,8 @@ export function UploadDropzone({
   activeTab: controlledTab,
   onTabChange,
   initialTemplateId,
+  initialAnimTemplateId,
+  initialRefVideoKey,
 }: UploadDropzoneProps) {
   const [internalTab, setInternalTab] = useState<StudioTab>("fal_i2v");
   const activeTab = controlledTab ?? internalTab;
@@ -213,6 +217,19 @@ export function UploadDropzone({
       setFalMode("template");
     }
   }, [initialTemplateId]);
+
+  useEffect(() => {
+    if (initialAnimTemplateId) {
+      setAnimTemplateId(initialAnimTemplateId);
+    }
+  }, [initialAnimTemplateId]);
+
+  useEffect(() => {
+    if (initialRefVideoKey) {
+      setVideoFile(null);
+      setUploadedVideoKey(initialRefVideoKey);
+    }
+  }, [initialRefVideoKey]);
 
   useEffect(() => {
     let active = true;

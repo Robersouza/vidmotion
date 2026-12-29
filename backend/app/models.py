@@ -119,6 +119,8 @@ class Template(Base):
     prompt_base: Mapped[str] = mapped_column(Text, nullable=False)
     negative_prompt: Mapped[str] = mapped_column(Text, nullable=False)
     reference_video_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    preview_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    reference_video_key: Mapped[str | None] = mapped_column(Text, nullable=True)
     duration_s: Mapped[int] = mapped_column(
         Integer,
         nullable=False,
