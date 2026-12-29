@@ -60,7 +60,7 @@ const PROMPT_EXAMPLES = [
 ];
 
 const TABS: { id: StudioTab; label: string; desc: string; badge?: string }[] = [
-  { id: "fal_i2v", label: "Foto → Vídeo", desc: "fal.ai Template ou Manual", badge: "HOT" },
+  { id: "fal_i2v", label: "Foto → Vídeo", desc: "RunPod Wan 2.2 / Novo Cenário", badge: "HOT" },
   { id: "animate_photo", label: "Animate Photo", desc: "Templates DeepStrip SD/HD", badge: "NOVO" },
   { id: "video_swap", label: "Swap em Vídeo", desc: "Vídeo MP4 + Rosto/Cabeça", badge: "NOVO" },
   { id: "undress", label: "Undress", desc: "v3, v2, Standard ou Vídeo" },
@@ -170,13 +170,16 @@ export function UploadDropzone({
   const [templates, setTemplates] = useState<TemplateItem[]>([]);
   const [animTemplates, setAnimTemplates] = useState<AnimationTemplateItem[]>([]);
 
-  // fal.ai I2V controls
+  // Video I2V controls (RunPod Wan 2.2 + 2-Stage Identity Scene)
   const [falMode, setFalMode] = useState<"template" | "manual">("template");
   const [selectedTemplateId, setSelectedTemplateId] = useState<number | null>(
     initialTemplateId ?? null
   );
   const [templatePromptDraft, setTemplatePromptDraft] = useState("");
   const [manualPrompt, setManualPrompt] = useState("");
+  const [manualNegativePrompt, setManualNegativePrompt] = useState("");
+  const [recreateScene, setRecreateScene] = useState<boolean>(true);
+  const [identityStrength, setIdentityStrength] = useState<number>(0.75);
   const [resolution, setResolution] = useState<"480p" | "720p">("480p");
   const [durationS, setDurationS] = useState<number>(5);
 
@@ -473,6 +476,16 @@ export function UploadDropzone({
           trimmedDraft !== (selectedTpl?.prompt_base ?? "").trim()
             ? trimmedDraft
             : null;
+        const manualParams: Record<string, unknown> = {
+          resolution,
+          duration_s: durationS,
+          raw_prompt: falMode === "manual",
+          recreate_scene: falMode === "manual" ? recreateScene : false,
+          identity_strength: identityStrength,
+        };
+        if (falMode === "manual" && manualNegativePrompt.trim()) {
+          manualParams.negative_prompt = manualNegativePrompt.trim();
+        }
         payload = {
           source_key: key,
           mode: falMode,
@@ -481,7 +494,7 @@ export function UploadDropzone({
             falMode === "manual"
               ? manualPrompt.trim()
               : customizedTemplatePrompt,
-          params: { resolution, duration_s: durationS },
+          params: manualParams,
           consent: true,
         };
       } else if (activeTab === "animate_photo") {
@@ -978,30 +991,97 @@ export function UploadDropzone({
                     </button>
                   </div>
                   <textarea
-                    rows={3}
-                    maxLength={600}
+                    rows={4}
+                    maxLength={2500}
                     value={templatePromptDraft}
                     onChange={(e) => setTemplatePromptDraft(e.target.value)}
                     className="w-full rounded-lg border border-input bg-background px-3 py-2 text-xs leading-relaxed"
                   />
-                  <p className="text-[10px] text-muted-foreground">
-                    Dica: mantenha {"{body_desc}"} se quiser interpolar o gênero detectado automaticamente.
-                  </p>
+                  <div className="flex items-center justify-between text-[10px] text-muted-foreground">
+                    <span>
+                      Dica: mantenha {"{body_desc}"} se quiser interpolar o gênero detectado automaticamente.
+                    </span>
+                    <span>{templatePromptDraft.length}/2500</span>
+                  </div>
                 </div>
               </div>
             ) : (
-              <div className="space-y-2">
-                <label className="text-xs font-medium">
-                  Prompt Manual (máx. 600 caracteres)
+              <div className="space-y-3">
+                <label className="flex items-start gap-2.5 rounded-lg border border-primary/35 bg-primary/10 p-3 text-xs cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={recreateScene}
+                    onChange={(e) => setRecreateScene(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 accent-primary"
+                  />
+                  <div className="space-y-0.5">
+                    <div className="font-semibold text-foreground">
+                      Recriar em novo cenário mantendo rosto/corpo (2 etapas no RunPod — 0 créditos DeepStrip)
+                    </div>
+                    <p className="text-[11px] text-muted-foreground">
+                      Usa a foto enviada como referência de identidade para gerar um novo frame completo no cenário do seu prompt e depois anima o vídeo no Wan 2.2.
+                    </p>
+                  </div>
                 </label>
-                <textarea
-                  rows={3}
-                  maxLength={600}
-                  value={manualPrompt}
-                  onChange={(e) => setManualPrompt(e.target.value)}
-                  placeholder="Descreva o movimento e enquadramento desejados..."
-                  className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
-                />
+
+                {recreateScene && (
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-xs">
+                      <label className="font-medium">
+                        Fidelidade ao rosto/identidade
+                      </label>
+                      <span className="font-mono text-muted-foreground">
+                        {Math.round(identityStrength * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.4}
+                      max={1.0}
+                      step={0.05}
+                      value={identityStrength}
+                      onChange={(e) => setIdentityStrength(Number(e.target.value))}
+                      className="w-full accent-primary"
+                    />
+                    <p className="text-[10px] text-muted-foreground">
+                      70%–85% equilibra semelhança facial com liberdade total para o novo cenário e pose.
+                    </p>
+                  </div>
+                )}
+
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-medium">
+                      Prompt Completo da Cena e Movimento (sem corte nem sufixo fixo)
+                    </label>
+                    <span className="text-[10px] text-muted-foreground">
+                      {manualPrompt.length}/2500
+                    </span>
+                  </div>
+                  <textarea
+                    rows={5}
+                    maxLength={2500}
+                    value={manualPrompt}
+                    onChange={(e) => setManualPrompt(e.target.value)}
+                    placeholder="Descreva em detalhes o cenário, iluminação, enquadramento, pose, roupas/estilo e o movimento desejado (em inglês funciona ainda melhor no Wan 2.2)..."
+                    className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm leading-relaxed"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-medium text-muted-foreground">
+                    Prompt Negativo (opcional — o que evitar na cena)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={1000}
+                    value={manualNegativePrompt}
+                    onChange={(e) => setManualNegativePrompt(e.target.value)}
+                    placeholder="Ex.: blurry, distorted face, extra limbs, watermark, low quality"
+                    className="w-full rounded-lg border border-input bg-background px-3 py-2 text-xs"
+                  />
+                </div>
+
                 <div className="flex flex-wrap gap-1.5">
                   {PROMPT_EXAMPLES.map((ex) => (
                     <button

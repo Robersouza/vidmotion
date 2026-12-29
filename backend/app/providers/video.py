@@ -31,6 +31,7 @@ class VideoGenerationResult:
     video_url: str
     video_bytes: bytes
     content_type: str = "video/mp4"
+    scene_frame_bytes: bytes | None = None
 
 
 class VideoProviderProtocol(Protocol):
@@ -43,6 +44,9 @@ class VideoProviderProtocol(Protocol):
         duration: int,
         resolution: str = "480p",
         seed: int,
+        recreate_scene: bool = False,
+        scene_prompt: str | None = None,
+        identity_strength: float = 0.75,
     ) -> VideoGenerationResult: ...
 
 
@@ -141,7 +145,11 @@ class FalVideoProvider:
         duration: int,
         resolution: str = "480p",
         seed: int,
+        recreate_scene: bool = False,
+        scene_prompt: str | None = None,
+        identity_strength: float = 0.75,
     ) -> VideoGenerationResult:
+        _ = (recreate_scene, scene_prompt, identity_strength)
         submit_url = f"{self._queue_base_url}/{self._model_id}"
         fps = 16
         num_frames = min(161, max(17, duration * fps + 1))
@@ -341,18 +349,25 @@ class RunPodVideoProvider:
         duration: int,
         resolution: str = "480p",
         seed: int,
+        recreate_scene: bool = False,
+        scene_prompt: str | None = None,
+        identity_strength: float = 0.75,
     ) -> VideoGenerationResult:
         run_url = f"{self._api_base_url}/{self._endpoint_id}/run"
-        payload = {
-            "input": {
-                "image_url": image_url,
-                "prompt": prompt,
-                "negative_prompt": negative_prompt,
-                "duration": duration,
-                "resolution": resolution,
-                "seed": seed,
-            }
+        input_payload: dict[str, Any] = {
+            "image_url": image_url,
+            "prompt": prompt,
+            "negative_prompt": negative_prompt,
+            "duration": duration,
+            "resolution": resolution,
+            "seed": seed,
         }
+        if recreate_scene:
+            input_payload["recreate_scene"] = True
+            if scene_prompt:
+                input_payload["scene_prompt"] = scene_prompt
+            input_payload["identity_strength"] = float(identity_strength)
+        payload = {"input": input_payload}
         submit_resp = await self._request("POST", run_url, json_body=payload)
         submit_data = _safe_json(submit_resp)
         if submit_resp.status_code == 402:
@@ -392,6 +407,13 @@ class RunPodVideoProvider:
                 raise RetryableProviderError("RunPod video generation timed out")
             await self._sleep(self._poll_interval)
 
+        scene_frame_b64 = output.get("scene_frame_base64")
+        scene_frame_bytes = (
+            base64.b64decode(scene_frame_b64)
+            if isinstance(scene_frame_b64, str) and scene_frame_b64
+            else None
+        )
+
         video_b64 = output.get("video_base64")
         if isinstance(video_b64, str) and video_b64:
             raw = base64.b64decode(video_b64)
@@ -400,6 +422,7 @@ class RunPodVideoProvider:
                 video_url="runpod://inline",
                 video_bytes=raw,
                 content_type="video/mp4",
+                scene_frame_bytes=scene_frame_bytes,
             )
 
         video_obj = output.get("video")
@@ -421,6 +444,7 @@ class RunPodVideoProvider:
             video_url=video_url,
             video_bytes=bytes(dl_resp.content),
             content_type="video/mp4",
+            scene_frame_bytes=scene_frame_bytes,
         )
 
 

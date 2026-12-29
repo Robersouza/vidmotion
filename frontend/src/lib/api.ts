@@ -512,7 +512,16 @@ export const api = {
 
   reanimateJob(
     jobId: string,
-    input: { prompt?: string; resolution?: "480p" | "720p"; duration_s?: number }
+    input: {
+      prompt?: string;
+      negative_prompt?: string;
+      resolution?: "480p" | "720p";
+      duration_s?: number;
+      recreate_scene?: boolean;
+      scene_prompt?: string;
+      identity_strength?: number;
+      raw_prompt?: boolean;
+    }
   ): Promise<JobCreateResponse> {
     return apiRequest<JobCreateResponse>(`/v1/jobs/${jobId}/reanimate`, {
       method: "POST",

@@ -104,8 +104,8 @@ def test_prompt_compiler_template_and_manual_truncation() -> None:
     assert "  " not in compiled_empty.prompt
     assert "mulher deitada de costas" in compiled_empty.prompt
 
-    # Manual mode truncates at 600 chars
-    long_prompt = "a" * 750
+    # Manual mode truncates at MANUAL_PROMPT_MAX_CHARS
+    long_prompt = "a" * (MANUAL_PROMPT_MAX_CHARS + 150)
     compiled_manual = compile_prompt(
         mode="manual",
         user_prompt=long_prompt,
@@ -543,3 +543,102 @@ async def test_create_job_with_template_rejects_insufficient_credits_with_402(
     )
     assert resp.status_code == 402
     assert len(app_env["arq_pool"].enqueued) == 0
+
+
+async def test_recreate_scene_long_raw_prompt_skips_deepstrip_and_persists_scene_frame(
+    client: AsyncClient,
+    app_env: dict[str, Any],
+) -> None:
+    import base64
+
+    _, csrf = await register_and_get_csrf(client, email="scene2stage@example.com")
+    headers = {"X-CSRF-Token": csrf}
+    key = await _upload_sample(client, csrf)
+
+    long_prompt = (
+        "Cinematic wide shot on a tropical beach at sunset, golden hour warm rim lighting, "
+        "gentle ocean breeze moving hair, slow dolly forward camera tracking the person walking "
+        "along the shoreline, photorealistic 35mm film look, shallow depth of field. "
+        + ("Detailed background palm trees and waves. " * 25)
+    )
+    assert 900 < len(long_prompt) <= 2500
+
+    resp = await client.post(
+        "/v1/jobs",
+        headers=headers,
+        json={
+            "source_key": key,
+            "mode": "manual",
+            "user_prompt": long_prompt,
+            "params": {
+                "resolution": "480p",
+                "duration_s": 5,
+                "raw_prompt": True,
+                "recreate_scene": True,
+                "identity_strength": 0.8,
+                "negative_prompt": "blurry, watermark",
+            },
+            "consent": True,
+        },
+    )
+    assert resp.status_code == 201, resp.text
+    job_id = uuid.UUID(resp.json()["job_id"])
+
+    scene_png_b64 = base64.b64encode(make_jpeg_bytes(600, 600)).decode("ascii")
+    captured_inputs: list[dict[str, Any]] = []
+
+    def rp_handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and request.url.path.endswith("/run"):
+            import json as _json
+
+            captured_inputs.append(_json.loads(request.content.decode("utf-8"))["input"])
+            return httpx.Response(200, json={"id": "rp-scene-1", "status": "IN_QUEUE"})
+        if request.method == "GET" and "/status/rp-scene-1" in request.url.path:
+            return httpx.Response(
+                200,
+                json={
+                    "id": "rp-scene-1",
+                    "status": "COMPLETED",
+                    "output": {
+                        "video_base64": base64.b64encode(b"\x00\x00\x00\x18ftypmp42scene").decode("ascii"),
+                        "scene_frame_base64": scene_png_b64,
+                    },
+                },
+            )
+        return httpx.Response(404)
+
+    async def no_sleep(_: float) -> None:
+        return None
+
+    fake_ds = FakeDeepStrip()
+    async with httpx.AsyncClient(transport=httpx.MockTransport(rp_handler)) as hc:
+        rp = RunPodVideoProvider(
+            api_key="rp-secret",
+            endpoint_id="ep-scene",
+            api_base_url="https://api.runpod.test",
+            http_client=hc,
+            sleep_fn=no_sleep,
+        )
+        outcome = await advance(
+            job_id,
+            session_factory=app_env["session_factory"],
+            storage=app_env["storage"],
+            redis=app_env["redis"],
+            deepstrip=fake_ds,
+            video_provider=rp,
+        )
+
+    assert outcome["status"] == "ready"
+    # DeepStrip was completely skipped (0 calls)
+    assert len(fake_ds.v3_submit_calls) == 0
+    assert len(captured_inputs) == 1
+    sent = captured_inputs[0]
+    assert sent["recreate_scene"] is True
+    assert sent["identity_strength"] == 0.8
+    assert sent["negative_prompt"] == "blurry, watermark"
+    # Raw prompt sent verbatim without PROMPT_SUFFIX
+    assert PROMPT_SUFFIX not in sent["prompt"]
+    assert "tropical beach at sunset" in sent["prompt"]
+    # New generated scene frame was saved to B2 under out/
+    assert outcome["result_frame_key"].startswith("out/")
+    assert outcome["result_video_key"].endswith("/video.mp4")

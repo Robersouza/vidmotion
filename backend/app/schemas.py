@@ -204,7 +204,7 @@ class JobCreateRequest(BaseModel):
     source_key: str = Field(min_length=1, max_length=512)
     mode: JobMode = "template"
     template_id: int | None = None
-    user_prompt: str | None = Field(default=None, max_length=600)
+    user_prompt: str | None = Field(default=None, max_length=2500)
     params: dict[str, Any] = Field(default_factory=dict)
     consent: bool
 
@@ -260,9 +260,14 @@ class JobRegenerateResponse(BaseModel):
 class JobReanimateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    prompt: str | None = Field(default=None, max_length=600)
+    prompt: str | None = Field(default=None, max_length=2500)
+    negative_prompt: str | None = Field(default=None, max_length=1000)
     resolution: Literal["480p", "720p"] = "480p"
     duration_s: int = Field(default=5, ge=3, le=10)
+    recreate_scene: bool = False
+    scene_prompt: str | None = Field(default=None, max_length=2500)
+    identity_strength: float = Field(default=0.75, ge=0.3, le=1.0)
+    raw_prompt: bool = True
 
 
 class JobItem(BaseModel):

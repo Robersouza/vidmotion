@@ -618,12 +618,20 @@ async def _execute_animated_step(
         if (job.mode == "template" and custom_template_prompt)
         else (template.prompt_base if template is not None else None)
     )
+    recreate_scene = bool(params.get("recreate_scene", False))
+    raw_prompt = bool(params.get("raw_prompt", False)) or recreate_scene
+    custom_negative = str(params.get("negative_prompt") or "").strip() or None
+    scene_prompt = str(params.get("scene_prompt") or "").strip() or None
+    identity_strength = float(params.get("identity_strength", 0.75))
     compiled = compile_prompt(
         mode=job.mode,
         prompt_base=effective_prompt_base,
         user_prompt=job.user_prompt,
         body_desc=job.body_desc,
-        negative_prompt=template.negative_prompt if template is not None else None,
+        negative_prompt=custom_negative
+        or (template.negative_prompt if template is not None else None),
+        append_suffix=not raw_prompt,
+        general_negative=recreate_scene or raw_prompt,
     )
     duration_s = int(params.get("duration_s") or (template.duration_s if template is not None else 5))
     resolution = str(params.get("resolution") or "480p")
@@ -639,11 +647,21 @@ async def _execute_animated_step(
     steps_map = dict(job.steps or {})
     steps_map["animated"] = {
         "status": "running",
+        "recreate_scene": recreate_scene,
         "started_at": started_at,
     }
     job.steps = steps_map
     await db.commit()
-    await _emit_job_event(redis, job)
+    await _emit_job_event(
+        redis,
+        job,
+        progress=25,
+        stage_label=(
+            "Etapa 1/2: Recriando novo cenário (mantendo rosto/corpo) e animando no RunPod..."
+            if recreate_scene
+            else "Animando vídeo na GPU..."
+        ),
+    )
 
     frame_url = storage.presign_read(job.result_frame_key, ttl=read_ttl)
     attempts = 0
@@ -652,14 +670,40 @@ async def _execute_animated_step(
     for attempt_idx in range(max_retries + 1):
         attempts = attempt_idx + 1
         try:
-            gen = await video_provider.generate_video(
-                image_url=frame_url,
-                prompt=compiled.prompt,
-                negative_prompt=compiled.negative_prompt,
-                duration=duration_s,
-                resolution=resolution,
-                seed=seed,
-            )
+            gen_kwargs: dict[str, Any] = {
+                "image_url": frame_url,
+                "prompt": compiled.prompt,
+                "negative_prompt": compiled.negative_prompt,
+                "duration": duration_s,
+                "resolution": resolution,
+                "seed": seed,
+            }
+            if recreate_scene:
+                gen_kwargs["recreate_scene"] = True
+                gen_kwargs["scene_prompt"] = scene_prompt or compiled.prompt
+                gen_kwargs["identity_strength"] = identity_strength
+
+            gen = await video_provider.generate_video(**gen_kwargs)
+
+            if getattr(gen, "scene_frame_bytes", None):
+                try:
+                    cleaned_scene = await strip_exif_from_bytes(gen.scene_frame_bytes)  # type: ignore[arg-type]
+                    scene_key = build_output_frame_key(
+                        user_id=job.user_id,
+                        job_id=job.id,
+                        ext=cleaned_scene.ext,
+                    )
+                    await storage.put_object(
+                        key=scene_key,
+                        data=cleaned_scene.data,
+                        content_type=cleaned_scene.content_type,
+                    )
+                    job.result_frame_key = scene_key
+                except Exception as scene_exc:
+                    logger.warning(
+                        "Failed to persist generated scene frame",
+                        extra={"job_id": str(job.id), "error": str(scene_exc)},
+                    )
 
             video_key = build_output_video_key(user_id=job.user_id, job_id=job.id)
             await storage.put_object(

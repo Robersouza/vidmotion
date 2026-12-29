@@ -77,10 +77,11 @@ export function JobList({
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [regeneratingId, setRegeneratingId] = useState<string | null>(null);
   const [reanimating, setReanimating] = useState(false);
-  const [reanimatePrompt, setReanimatePrompt] = useState(
-    "Medium shot, slow subtle push-in camera, natural breathing, gentle posture shift, warm soft lighting, sharp focus"
-  );
+  const [reanimatePrompt, setReanimatePrompt] = useState("");
+  const [reanimateNegative, setReanimateNegative] = useState("");
+  const [reanimateRecreateScene, setReanimateRecreateScene] = useState(false);
   const [reanimateResolution, setReanimateResolution] = useState<"480p" | "720p">("480p");
+  const [reanimateDuration, setReanimateDuration] = useState<number>(5);
   const [selectingPersonId, setSelectingPersonId] = useState<string | null>(null);
   const [selectedJob, setSelectedJob] = useState<JobItem | null>(null);
   const [detailLoadingId, setDetailLoadingId] = useState<string | null>(null);
@@ -152,6 +153,13 @@ export function JobList({
     try {
       const fresh = await api.getJob(jobId);
       setSelectedJob(fresh);
+      setReanimatePrompt(fresh.compiled_prompt ?? "");
+      setReanimateNegative(
+        typeof fresh.params?.negative_prompt === "string"
+          ? fresh.params.negative_prompt
+          : ""
+      );
+      setReanimateRecreateScene(Boolean(fresh.params?.recreate_scene));
     } catch (err) {
       setError(
         err instanceof ApiError
@@ -188,9 +196,13 @@ export function JobList({
     try {
       await api.reanimateJob(jobId, {
         prompt: reanimatePrompt.trim() || undefined,
+        negative_prompt: reanimateNegative.trim() || undefined,
         resolution: reanimateResolution,
-        duration_s: 5,
+        duration_s: reanimateDuration,
+        recreate_scene: reanimateRecreateScene,
+        raw_prompt: true,
       });
+      setSelectedJob(null);
       await onRefresh();
     } catch (err) {
       setError(
@@ -418,28 +430,63 @@ export function JobList({
               </div>
             )}
             {selectedJob.result_frame_url && (
-              <div className="mt-3 rounded-xl border border-primary/40 bg-secondary/70 p-3 space-y-2">
-                <div className="text-xs font-semibold text-foreground">
-                  Reanimar este frame (0 créditos DeepStrip — pula o edit_frame)
+              <div className="mt-3 rounded-xl border border-primary/40 bg-secondary/70 p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-foreground">
+                    Reanimar este frame (0 créditos DeepStrip — pula o edit_frame)
+                  </span>
+                  <span className="text-[10px] text-muted-foreground">
+                    {reanimatePrompt.length}/2500
+                  </span>
                 </div>
                 <textarea
-                  rows={2}
-                  maxLength={600}
+                  rows={4}
+                  maxLength={2500}
                   value={reanimatePrompt}
                   onChange={(e) => setReanimatePrompt(e.target.value)}
+                  placeholder="Descreva o prompt completo da cena e movimento (sem sufixo fixo)..."
+                  className="w-full rounded-lg border border-input bg-background px-2.5 py-1.5 text-xs leading-relaxed"
+                />
+                <input
+                  type="text"
+                  maxLength={1000}
+                  value={reanimateNegative}
+                  onChange={(e) => setReanimateNegative(e.target.value)}
+                  placeholder="Prompt negativo opcional (ex.: blurry, distorted face, watermark)"
                   className="w-full rounded-lg border border-input bg-background px-2.5 py-1.5 text-xs"
                 />
+                <label className="flex items-center gap-2 text-xs text-foreground cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={reanimateRecreateScene}
+                    onChange={(e) => setReanimateRecreateScene(e.target.checked)}
+                    className="h-3.5 w-3.5 accent-primary"
+                  />
+                  <span>
+                    Recriar em novo cenário mantendo rosto/corpo (2 etapas no RunPod)
+                  </span>
+                </label>
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <select
-                    value={reanimateResolution}
-                    onChange={(e) =>
-                      setReanimateResolution(e.target.value as "480p" | "720p")
-                    }
-                    className="rounded-lg border border-input bg-background px-2.5 py-1 text-xs"
-                  >
-                    <option value="480p">480p (econômico)</option>
-                    <option value="720p">720p</option>
-                  </select>
+                  <div className="flex items-center gap-2">
+                    <select
+                      value={reanimateResolution}
+                      onChange={(e) =>
+                        setReanimateResolution(e.target.value as "480p" | "720p")
+                      }
+                      className="rounded-lg border border-input bg-background px-2.5 py-1 text-xs"
+                    >
+                      <option value="480p">480p (econômico)</option>
+                      <option value="720p">720p</option>
+                    </select>
+                    <select
+                      value={reanimateDuration}
+                      onChange={(e) => setReanimateDuration(Number(e.target.value))}
+                      className="rounded-lg border border-input bg-background px-2.5 py-1 text-xs"
+                    >
+                      <option value={5}>5s</option>
+                      <option value={10}>10s</option>
+                    </select>
+                  </div>
                   <button
                     type="button"
                     disabled={reanimating}

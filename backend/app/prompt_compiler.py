@@ -8,7 +8,11 @@ NEGATIVE_PROMPT = (
     "clothing, fabric, text, watermark, extra fingers, extra limbs, "
     "duplicated body, deformed hands, blurry, low quality, logo"
 )
-MANUAL_PROMPT_MAX_CHARS = 600
+GENERAL_NEGATIVE_PROMPT = (
+    "text, watermark, extra fingers, extra limbs, "
+    "duplicated body, deformed hands, blurry, low quality, logo, distorted face"
+)
+MANUAL_PROMPT_MAX_CHARS = 2500
 
 _MULTI_SPACE_RE = re.compile(r"\s+")
 _SPACE_BEFORE_COMMA_RE = re.compile(r"\s+,")
@@ -32,24 +36,27 @@ def compile_prompt(
     user_prompt: str | None = None,
     body_desc: str | None = None,
     negative_prompt: str | None = None,
+    append_suffix: bool = True,
+    general_negative: bool = False,
 ) -> CompiledPrompt:
-    """Compile template or manual prompt with `{body_desc}` interpolation + fixed suffix."""
+    """Compile template or manual prompt with `{body_desc}` interpolation + optional suffix."""
     desc = (body_desc or "").strip()
 
     if mode == "manual":
         raw_base = (user_prompt or "").strip()[:MANUAL_PROMPT_MAX_CHARS]
     else:
-        raw_base = (prompt_base or "").strip()
+        raw_base = (prompt_base or "").strip()[:MANUAL_PROMPT_MAX_CHARS]
 
     interpolated = raw_base.replace("{body_desc}", desc)
     cleaned_base = _normalize_whitespace(interpolated).rstrip(", ")
 
     if cleaned_base:
-        final_prompt = f"{cleaned_base}, {PROMPT_SUFFIX}"
+        final_prompt = f"{cleaned_base}, {PROMPT_SUFFIX}" if append_suffix else cleaned_base
     else:
         final_prompt = PROMPT_SUFFIX
 
-    final_negative = (negative_prompt or "").strip() or NEGATIVE_PROMPT
+    default_neg = GENERAL_NEGATIVE_PROMPT if general_negative else NEGATIVE_PROMPT
+    final_negative = (negative_prompt or "").strip()[:1000] or default_neg
     return CompiledPrompt(
         prompt=final_prompt,
         negative_prompt=final_negative,

@@ -235,6 +235,9 @@ async def create_job(
                     detail=f"Uploaded {key_field} object was not found.",
                 )
 
+    recreate_scene_direct = (
+        payload.mode == "manual" and bool(params.get("recreate_scene", False))
+    )
     now = datetime.now(timezone.utc)
     job = Job(
         user_id=current_user.id,
@@ -242,15 +245,25 @@ async def create_job(
         template_id=payload.template_id,
         user_prompt=payload.user_prompt,
         source_key=payload.source_key,
+        result_frame_key=payload.source_key if recreate_scene_direct else None,
         params=params,
         consent_at=now,
-        current_step="uploaded",
+        current_step="edit_frame" if recreate_scene_direct else "uploaded",
         status="queued",
-        steps={},
+        steps=(
+            {
+                "edit_frame": {
+                    "status": "done",
+                    "provider_mode": "skipped_recreate_scene",
+                }
+            }
+            if recreate_scene_direct
+            else {}
+        ),
     )
 
     needs_upfront_person_analysis = (
-        payload.mode in {"template", "manual"}
+        (payload.mode in {"template", "manual"} and not recreate_scene_direct)
         or (
             payload.mode == "undress_still"
             and str(params.get("style") or "premium_v3") == "premium_v3"
@@ -638,6 +651,19 @@ async def reanimate_job_frame(
 
     now = datetime.now(timezone.utc)
     custom_prompt = (payload.prompt or "").strip() or None
+    reanimate_params: dict[str, Any] = {
+        "resolution": payload.resolution,
+        "duration_s": payload.duration_s,
+        "reused_from_job_id": str(parent.id),
+        "raw_prompt": payload.raw_prompt,
+        "recreate_scene": payload.recreate_scene,
+        "identity_strength": payload.identity_strength,
+    }
+    if payload.negative_prompt and payload.negative_prompt.strip():
+        reanimate_params["negative_prompt"] = payload.negative_prompt.strip()
+    if payload.scene_prompt and payload.scene_prompt.strip():
+        reanimate_params["scene_prompt"] = payload.scene_prompt.strip()
+
     new_job = Job(
         user_id=current_user.id,
         mode="manual" if custom_prompt else parent.mode,
@@ -652,11 +678,7 @@ async def reanimate_job_frame(
         result_frame_key=parent.result_frame_key,
         current_step="edit_frame",
         status="queued",
-        params={
-            "resolution": payload.resolution,
-            "duration_s": payload.duration_s,
-            "reused_from_job_id": str(parent.id),
-        },
+        params=reanimate_params,
         steps={
             "edit_frame": {
                 "status": "done",
