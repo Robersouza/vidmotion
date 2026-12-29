@@ -680,42 +680,73 @@ export function DashboardClient() {
                       DeepStrip Animate Photo ({animTemplates.length} cenas prontas)
                     </h3>
                     <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                      {animTemplates.map((at) => (
-                        <div
-                          key={at.id}
-                          className="flex flex-col justify-between rounded-xl border border-border bg-secondary/50 p-3.5"
-                        >
-                          <div>
-                            <div className="flex items-center justify-between text-[11px]">
-                              <span className="font-mono text-muted-foreground">
-                                #{at.id}
-                              </span>
-                              <span className="font-semibold text-[#FF2D95]">
-                                {at.price} cr SD / {at.price_hd} cr HD
-                              </span>
-                            </div>
-                            <div className="mt-1.5 font-bold text-sm">{at.name}</div>
-                            {at.undress_before_animation && (
-                              <span className="mt-1 inline-block rounded bg-primary/15 px-1.5 py-0.5 text-[10px] text-primary">
-                                Suporta Undress v3 prévio
-                              </span>
-                            )}
-                          </div>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            className="mt-3 w-full"
-                            onClick={() => {
-                              setSelectedAnimTemplateId(at.id);
-                              setStudioTab("animate_photo");
-                              setSection("studio");
-                            }}
+                      {animTemplates.map((at) => {
+                        const mediaUrl = at.preview_url || at.thumbnail_url || null;
+                        const isVideo = Boolean(
+                          mediaUrl && /\.(mp4|webm|mov)(\?|$)/i.test(mediaUrl)
+                        );
+                        return (
+                          <div
+                            key={at.id}
+                            className="flex flex-col justify-between overflow-hidden rounded-xl border border-border bg-secondary/50"
                           >
-                            Animar foto
-                          </Button>
-                        </div>
-                      ))}
+                            {mediaUrl && (
+                              <div className="relative h-44 w-full bg-black">
+                                {isVideo ? (
+                                  <video
+                                    src={mediaUrl}
+                                    poster={at.thumbnail_url ?? undefined}
+                                    autoPlay
+                                    loop
+                                    muted
+                                    playsInline
+                                    className="h-full w-full object-cover"
+                                  />
+                                ) : (
+                                  /* eslint-disable-next-line @next/next/no-img-element */
+                                  <img
+                                    src={mediaUrl}
+                                    alt={at.name}
+                                    loading="lazy"
+                                    className="h-full w-full object-cover"
+                                  />
+                                )}
+                              </div>
+                            )}
+                            <div className="flex flex-1 flex-col justify-between p-3.5">
+                              <div>
+                                <div className="flex items-center justify-between text-[11px]">
+                                  <span className="font-mono text-muted-foreground">
+                                    #{at.id}
+                                  </span>
+                                  <span className="font-semibold text-[#FF2D95]">
+                                    {at.price} cr SD / {at.price_hd} cr HD
+                                  </span>
+                                </div>
+                                <div className="mt-1.5 font-bold text-sm">{at.name}</div>
+                                {at.undress_before_animation && (
+                                  <span className="mt-1 inline-block rounded bg-primary/15 px-1.5 py-0.5 text-[10px] text-primary">
+                                    Suporta Undress v3 prévio
+                                  </span>
+                                )}
+                              </div>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                className="mt-3 w-full"
+                                onClick={() => {
+                                  setSelectedAnimTemplateId(at.id);
+                                  setStudioTab("animate_photo");
+                                  setSection("studio");
+                                }}
+                              >
+                                Animar foto
+                              </Button>
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
                   </div>
                 )}

@@ -86,6 +86,8 @@ export interface AnimationTemplateItem {
   price: number;
   price_hd: number;
   undress_before_animation: boolean;
+  preview_url?: string | null;
+  thumbnail_url?: string | null;
 }
 
 export interface FaceSwapVideoAnalyzeResponse {

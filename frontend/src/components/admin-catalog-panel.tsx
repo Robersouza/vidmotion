@@ -43,6 +43,7 @@ export function AdminCatalogPanel({
   const [uploadingRef, setUploadingRef] = useState(false);
   const [saving, setSaving] = useState(false);
   const [deletingId, setDeletingId] = useState<number | null>(null);
+  const [updatingPreviewId, setUpdatingPreviewId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
@@ -102,6 +103,22 @@ export function AdminCatalogPanel({
       setError(err instanceof ApiError ? err.detail : "Falha ao salvar cena.");
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function handleAttachPreview(tplId: number, file: File) {
+    setUpdatingPreviewId(tplId);
+    setError(null);
+    try {
+      const uploaded = await api.uploadAdminTemplateMedia(file);
+      await api.updateAdminTemplate(tplId, { preview_key: uploaded.key });
+      await onChanged();
+    } catch (err) {
+      setError(
+        err instanceof ApiError ? err.detail : "Falha ao atualizar preview."
+      );
+    } finally {
+      setUpdatingPreviewId(null);
     }
   }
 
@@ -322,19 +339,33 @@ export function AdminCatalogPanel({
                   {tpl.reference_video_key ? " • com vídeo referência" : ""}
                 </div>
               </div>
-              <Button
-                type="button"
-                variant="destructive"
-                size="sm"
-                disabled={deletingId === tpl.id}
-                onClick={() => void handleDelete(tpl.id)}
-              >
-                {deletingId === tpl.id ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Trash2 className="h-3.5 w-3.5" />
-                )}
-              </Button>
+              <div className="flex items-center gap-2">
+                <label className="cursor-pointer rounded-lg border border-border bg-secondary px-2.5 py-1.5 text-[11px] font-medium hover:border-primary">
+                  {updatingPreviewId === tpl.id ? "Enviando..." : "Enviar preview"}
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime,.jpg,.jpeg,.png,.webp,.mp4,.webm,.mov"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) void handleAttachPreview(tpl.id, f);
+                    }}
+                  />
+                </label>
+                <Button
+                  type="button"
+                  variant="destructive"
+                  size="sm"
+                  disabled={deletingId === tpl.id}
+                  onClick={() => void handleDelete(tpl.id)}
+                >
+                  {deletingId === tpl.id ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Trash2 className="h-3.5 w-3.5" />
+                  )}
+                </Button>
+              </div>
             </div>
           ))}
         </CardContent>

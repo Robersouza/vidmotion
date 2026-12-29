@@ -33,8 +33,38 @@ from app.storage import StorageProtocol
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/v1/providers/deepstrip", tags=["providers"])
-ANIMATION_TEMPLATES_CACHE_KEY = "deepstrip:animation_templates"
+ANIMATION_TEMPLATES_CACHE_KEY = "deepstrip:animation_templates:v2"
 HTTP_422_STATUS = getattr(status, "HTTP_422_UNPROCESSABLE_CONTENT", 422)
+
+
+def _normalize_animation_template(raw: dict[str, Any]) -> AnimationTemplateItem:
+    preview = (
+        raw.get("preview_url")
+        or raw.get("video_url")
+        or raw.get("preview")
+        or raw.get("example_video_url")
+        or raw.get("gif_url")
+        or raw.get("video")
+        or raw.get("example_url")
+    )
+    thumb = (
+        raw.get("thumbnail_url")
+        or raw.get("thumbnail")
+        or raw.get("poster_url")
+        or raw.get("poster")
+        or raw.get("image_url")
+        or raw.get("image")
+        or raw.get("cover_url")
+    )
+    return AnimationTemplateItem(
+        id=int(raw["id"]),
+        name=str(raw.get("name") or f"Template {raw['id']}"),
+        price=int(raw.get("price") or 7),
+        price_hd=int(raw.get("price_hd") or 14),
+        undress_before_animation=bool(raw.get("undress_before_animation", False)),
+        preview_url=str(preview) if isinstance(preview, str) and preview else None,
+        thumbnail_url=str(thumb) if isinstance(thumb, str) and thumb else None,
+    )
 
 
 @router.get("/balance", response_model=DeepStripBalanceResponse)
@@ -73,7 +103,7 @@ async def list_deepstrip_animation_templates(
         try:
             items = json.loads(cached)
             if isinstance(items, list) and items:
-                return [AnimationTemplateItem.model_validate(it) for it in items]
+                return [_normalize_animation_template(it) for it in items]
         except Exception:
             pass
 
@@ -96,7 +126,7 @@ async def list_deepstrip_animation_templates(
     else:
         raw_items = list(FALLBACK_ANIMATION_TEMPLATES)
 
-    return [AnimationTemplateItem.model_validate(it) for it in raw_items]
+    return [_normalize_animation_template(it) for it in raw_items]
 
 
 @router.post(

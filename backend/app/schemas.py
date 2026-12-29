@@ -153,6 +153,8 @@ class AnimationTemplateItem(BaseModel):
     price: int = 7
     price_hd: int = 14
     undress_before_animation: bool = False
+    preview_url: str | None = None
+    thumbnail_url: str | None = None
 
 
 class DeepStripBalanceResponse(BaseModel):
