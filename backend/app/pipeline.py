@@ -5,7 +5,11 @@ import base64
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 import logging
+import os
 import random
+import shutil
+import subprocess
+import tempfile
 from typing import Any
 import uuid
 
@@ -48,6 +52,71 @@ MAX_RETRIES_BY_STEP: dict[str, int] = {
     "animated": 2,
     "direct": 2,
 }
+FFMPEG_SEMAPHORE = asyncio.Semaphore(2)
+
+
+def _transcode_webm_to_mp4_sync(webm_bytes: bytes) -> bytes:
+    """Convert .webm bytes to H.264/AAC .mp4 using ffmpeg (-threads 2)."""
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        raise RuntimeError("ffmpeg not found")
+    with tempfile.TemporaryDirectory(prefix="vidmotion_webm_") as tmpdir:
+        in_path = os.path.join(tmpdir, "in.webm")
+        out_path = os.path.join(tmpdir, "out.mp4")
+        with open(in_path, "wb") as f_in:
+            f_in.write(webm_bytes)
+        proc = subprocess.run(
+            [
+                ffmpeg_bin,
+                "-y",
+                "-threads",
+                "2",
+                "-i",
+                in_path,
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-movflags",
+                "+faststart",
+                out_path,
+            ],
+            capture_output=True,
+            timeout=180,
+            check=False,
+        )
+        if proc.returncode != 0 or not os.path.exists(out_path):
+            stderr_tail = (proc.stderr or b"").decode("utf-8", errors="ignore")[-300:]
+            raise RetryableProviderError(f"ffmpeg webm->mp4 failed: {stderr_tail}")
+        with open(out_path, "rb") as f_out:
+            return f_out.read()
+
+
+async def _ensure_mp4_video_key(
+    *,
+    video_key: str,
+    job: Job,
+    storage: StorageProtocol,
+) -> str:
+    """If input reference video is .webm and ffmpeg is available, transcode to .mp4 in B2."""
+    if not video_key.lower().endswith(".webm"):
+        return video_key
+    if not shutil.which("ffmpeg"):
+        return video_key
+    raw_webm = await storage.get_object(key=video_key)
+    async with FFMPEG_SEMAPHORE:
+        mp4_bytes = await asyncio.to_thread(_transcode_webm_to_mp4_sync, raw_webm)
+    converted_key = f"out/{job.user_id}/{job.id}/input_converted.mp4"
+    await storage.put_object(
+        key=converted_key,
+        data=mp4_bytes,
+        content_type="video/mp4",
+    )
+    return converted_key
 
 
 def _now_utc() -> datetime:
@@ -794,7 +863,10 @@ async def _execute_direct_deepstrip_mode(
                 face_key = str(params.get("face_key") or "")
                 if not face_key:
                     raise PermanentError("bad_image", "face_key is required")
-                video_url = storage.presign_read(video_key, ttl=read_ttl)
+                effective_video_key = await _ensure_mp4_video_key(
+                    video_key=video_key, job=job, storage=storage
+                )
+                video_url = storage.presign_read(effective_video_key, ttl=read_ttl)
                 face_url = storage.presign_read(face_key, ttl=read_ttl)
                 provider_id = await deepstrip.submit_face_swap_video(
                     video_url=video_url,
@@ -822,7 +894,10 @@ async def _execute_direct_deepstrip_mode(
                         raise PermanentError("bad_image", "face_key is required")
                     trim_start = float(params.get("trim_start", 0))
                     trim_end = float(params.get("trim_end", 5))
-                    video_url = storage.presign_read(video_key, ttl=read_ttl)
+                    effective_video_key = await _ensure_mp4_video_key(
+                        video_key=video_key, job=job, storage=storage
+                    )
+                    video_url = storage.presign_read(effective_video_key, ttl=read_ttl)
                     face_url = storage.presign_read(face_key, ttl=read_ttl)
                     created = await deepstrip.submit_head_swap_video(
                         video_url=video_url,

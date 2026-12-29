@@ -221,7 +221,7 @@ export function AdminCatalogPanel({
               </div>
               <input
                 type="file"
-                accept="image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime"
+                accept="image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime,.jpg,.jpeg,.png,.webp,.mp4,.webm,.mov"
                 onChange={(e) => {
                   const f = e.target.files?.[0];
                   if (f) void handleUploadMedia(f, "preview");
@@ -261,7 +261,7 @@ export function AdminCatalogPanel({
               </div>
               <input
                 type="file"
-                accept="video/mp4,video/webm,video/quicktime"
+                accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov"
                 onChange={(e) => {
                   const f = e.target.files?.[0];
                   if (f) void handleUploadMedia(f, "reference");

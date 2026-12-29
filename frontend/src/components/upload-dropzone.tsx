@@ -45,7 +45,12 @@ const MAX_VIDEO_BYTES = 100 * 1024 * 1024;
 const MIN_DIMENSION_PX = 512;
 const CANVAS_MAX_SIDE = 1920;
 const ALLOWED_IMAGE_MIME = new Set(["image/jpeg", "image/png", "image/webp"]);
-const ALLOWED_VIDEO_MIME = new Set(["video/mp4", "video/quicktime", "video/webm"]);
+const ALLOWED_VIDEO_MIME = new Set([
+  "video/mp4",
+  "video/quicktime",
+  "video/webm",
+  "audio/webm",
+]);
 
 const PROMPT_EXAMPLES = [
   "câmera lenta aproximando, olhar intenso, respiração suave",
@@ -664,7 +669,7 @@ export function UploadDropzone({
                 <input
                   ref={videoRef}
                   type="file"
-                  accept="video/mp4,video/quicktime,video/webm"
+                  accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm"
                   className="hidden"
                   onChange={handleVideoSelect}
                 />

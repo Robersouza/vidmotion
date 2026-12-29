@@ -596,3 +596,16 @@ async def test_admin_template_crud_and_media_upload(
     # Delete template
     rm = await client.delete(f"/v1/admin/templates/{tpl_id}", headers=headers)
     assert rm.status_code == 204
+
+
+async def test_webm_video_upload_accepted(client: AsyncClient) -> None:
+    _, csrf = await register_and_get_csrf(client, email="webm@example.com")
+    headers = {"X-CSRF-Token": csrf}
+    webm_bytes = b"\x1a\x45\xdf\xa3" + b"\x00" * 64
+    resp = await client.post(
+        "/v1/uploads/video",
+        headers=headers,
+        files={"file": ("clip.webm", webm_bytes, "video/webm")},
+    )
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["key"].endswith(".webm")
