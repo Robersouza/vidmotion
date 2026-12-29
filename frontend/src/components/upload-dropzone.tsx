@@ -199,12 +199,12 @@ export function UploadDropzone({
   const [trimEnd, setTrimEnd] = useState<number>(5);
   const [enhanceSwapFace, setEnhanceSwapFace] = useState<boolean>(true);
   const [swapPrompt, setSwapPrompt] = useState<string>(
-    "photorealistic raw photo, seamless natural head and hair integration, matching scene lighting and shadows, realistic skin texture, natural neck transition, 8k uhd, sharp focus"
+    "exact real facial identity preserved, zero alteration to eyes nose mouth or face shape, photorealistic raw photo, seamless natural hair and neck integration, matching scene lighting and shadows, natural skin texture, sharp focus"
   );
   const [swapNegativePrompt, setSwapNegativePrompt] = useState<string>(
-    "pasted head, visible seam, harsh edge, blurry, deformed face, distorted eyes, unnatural lighting, plastic skin, watermark"
+    "altered face, different person, beautified face, plastic skin, airbrushed, pasted head, visible seam, harsh edge, blurry, deformed face, distorted eyes, watermark"
   );
-  const [swapDenoiseStrength, setSwapDenoiseStrength] = useState<number>(0.45);
+  const [swapDenoiseStrength, setSwapDenoiseStrength] = useState<number>(0.38);
 
   // Undress controls
   const [undressStyle, setUndressStyle] = useState<
@@ -1309,15 +1309,15 @@ export function UploadDropzone({
                       </div>
                       <input
                         type="range"
-                        min={0.3}
-                        max={0.65}
+                        min={0.25}
+                        max={0.6}
                         step={0.05}
                         value={swapDenoiseStrength}
                         onChange={(e) => setSwapDenoiseStrength(Number(e.target.value))}
                         className="w-full accent-primary"
                       />
                       <p className="text-[10px] text-muted-foreground">
-                        40%–50% é o equilíbrio ideal: redesenha cabelo e iluminação sem perder o movimento do vídeo.
+                        Máscara em anel ativa: o miolo do rosto (olhos, nariz e boca) fica protegido; a difusão integra apenas cabelo, contorno e iluminação (35%–40% recomendado).
                       </p>
                     </div>
                   </div>
@@ -1331,7 +1331,7 @@ export function UploadDropzone({
                       className="h-3.5 w-3.5 accent-primary"
                     />
                     <span>
-                      Restauração facial HD 512px (GFPGAN ONNX — pele, olhos e iluminação mais realistas)
+                      Restauração facial HD suave (GFPGAN 38% — dá nitidez preservando o rosto real)
                     </span>
                   </label>
                 )}

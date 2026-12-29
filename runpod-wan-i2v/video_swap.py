@@ -30,13 +30,13 @@ IP_ADAPTER_WEIGHT = os.environ.get(
 )
 
 DEFAULT_HEAD_SWAP_PROMPT = (
-    "photorealistic raw photo, seamless natural head and hair integration, "
-    "matching scene lighting and shadows, realistic skin texture, natural neck transition, "
-    "8k uhd, sharp focus"
+    "exact real facial identity preserved, zero alteration to eyes nose mouth or face shape, "
+    "photorealistic raw photo, seamless natural hair and neck integration, "
+    "matching scene lighting and shadows, natural skin texture, sharp focus"
 )
 DEFAULT_HEAD_SWAP_NEGATIVE = (
-    "pasted head, visible seam, harsh edge, blurry, deformed face, distorted eyes, "
-    "unnatural lighting, plastic skin, watermark, low quality"
+    "altered face, different person, beautified face, plastic skin, airbrushed, "
+    "pasted head, visible seam, harsh edge, blurry, deformed face, distorted eyes, watermark"
 )
 
 _FACE_APP: FaceAnalysis | None = None
@@ -211,7 +211,7 @@ def _restore_face_gfpgan(
     frame_bgr: np.ndarray,
     bbox: np.ndarray,
     session: ort.InferenceSession,
-    blend_weight: float = 0.78,
+    blend_weight: float = 0.38,
 ) -> np.ndarray:
     """Run pure-ONNX GFPGANv1.4 512x512 face restoration on the swapped bbox."""
     h, w = frame_bgr.shape[:2]
@@ -303,14 +303,23 @@ def _diffusion_repaint_head_roi(
     )
     roi_pil = Image.fromarray(roi_rgb_768)
 
-    # Build soft head+hair+neck inpainting mask in ROI coordinates
+    # Build face-protected RING mask in ROI coordinates:
+    # - Outer ellipse covers hair, ears, forehead top, and neck transition (value = 1.0)
+    # - Inner face ellipse protects eyes, nose, mouth, and cheeks (value = 0.0) so diffusion
+    #   NEVER alters the person's real facial identity!
     mask_np = np.zeros((crop_h, crop_w), dtype=np.float32)
     rel_cx = int(round(cx - rx1))
     rel_cy = int(round(cy - ry1))
-    rad_x = int(max(12, bw * 0.85))
-    rad_y = int(max(12, bh * 1.02))
+    rad_x = int(max(12, bw * 0.88))
+    rad_y = int(max(12, bh * 1.04))
     cv2.ellipse(mask_np, (rel_cx, rel_cy), (rad_x, rad_y), 0, 0, 360, 1.0, -1)
-    k = max(21, (int(min(crop_w, crop_h) * 0.14) | 1))
+
+    face_rel_cy = int(round(((y1 + y2) * 0.5) - ry1))
+    inner_rx = int(max(8, bw * 0.45))
+    inner_ry = int(max(8, bh * 0.52))
+    cv2.ellipse(mask_np, (rel_cx, face_rel_cy), (inner_rx, inner_ry), 0, 0, 360, 0.0, -1)
+
+    k = max(19, (int(min(crop_w, crop_h) * 0.11) | 1))
     soft_mask = cv2.GaussianBlur(mask_np, (k, k), 0)
 
     mask_768 = cv2.resize(soft_mask, (inpaint_size, inpaint_size), interpolation=cv2.INTER_LINEAR)
@@ -323,9 +332,9 @@ def _diffusion_repaint_head_roi(
         "ip_adapter_image": ref_face_pil,
         "height": inpaint_size,
         "width": inpaint_size,
-        "strength": max(0.28, min(0.70, float(denoise_strength))),
+        "strength": max(0.25, min(0.65, float(denoise_strength))),
         "num_inference_steps": 16,
-        "guidance_scale": 5.0,
+        "guidance_scale": 4.8,
         "generator": generator,
     }
     if compel_embeds is not None:
@@ -365,7 +374,7 @@ def run_video_swap(job_input: dict[str, Any]) -> dict[str, Any]:
     negative_prompt = (
         str(job_input.get("negative_prompt") or "").strip() or DEFAULT_HEAD_SWAP_NEGATIVE
     )
-    denoise_strength = float(job_input.get("denoise_strength") or 0.45)
+    denoise_strength = float(job_input.get("denoise_strength") or 0.38)
     seed = int(job_input.get("seed") or 424242)
 
     if not video_url:
@@ -440,7 +449,7 @@ def run_video_swap(job_input: dict[str, Any]) -> dict[str, Any]:
         compel_embeds: dict[str, Any] | None = None
         if swap_mode == "head_swap":
             inpaint_pipe = _get_inpaint_pipeline()
-            inpaint_pipe.set_ip_adapter_scale(0.75)
+            inpaint_pipe.set_ip_adapter_scale(0.85)
             compel_embeds = _build_compel_embeds(inpaint_pipe, prompt, negative_prompt)
 
         cap = cv2.VideoCapture(work_video)
@@ -497,13 +506,13 @@ def run_video_swap(job_input: dict[str, Any]) -> dict[str, Any]:
                         if post_face is not None:
                             swapped = swapper.get(swapped, post_face, src_face, paste_back=True)
 
-                    # Step 3: GFPGAN 512px HD skin/eye restoration
+                    # Step 3: Gentle GFPGAN 512px HD restoration (38% blend preserves exact real identity)
                     if gfpgan is not None:
                         swapped = _restore_face_gfpgan(
                             swapped,
                             ema_bbox,
                             gfpgan,
-                            blend_weight=0.78,
+                            blend_weight=0.38,
                         )
 
                     writer.write(swapped)
