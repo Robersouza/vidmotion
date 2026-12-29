@@ -1310,14 +1310,14 @@ export function UploadDropzone({
                       <input
                         type="range"
                         min={0.25}
-                        max={0.6}
+                        max={0.75}
                         step={0.05}
                         value={swapDenoiseStrength}
                         onChange={(e) => setSwapDenoiseStrength(Number(e.target.value))}
                         className="w-full accent-primary"
                       />
                       <p className="text-[10px] text-muted-foreground">
-                        Máscara em anel ativa: o miolo do rosto (olhos, nariz e boca) fica protegido; a difusão integra apenas cabelo, contorno e iluminação (35%–40% recomendado).
+                        Motor HyperSwap 256×256 + XSeg-3 ativo! Use 35%–45% para integrar suavemente ou 60%–75% (descrevendo o cabelo no prompt) para mudar cor/estilo do cabelo mantendo o rosto protegido.
                       </p>
                     </div>
                   </div>
@@ -1331,7 +1331,7 @@ export function UploadDropzone({
                       className="h-3.5 w-3.5 accent-primary"
                     />
                     <span>
-                      Restauração facial HD suave (GFPGAN 38% — dá nitidez preservando o rosto real)
+                      Restauração facial HD 512px (GPEN-BFR-512 suave — máxima fidelidade ao rosto real)
                     </span>
                   </label>
                 )}

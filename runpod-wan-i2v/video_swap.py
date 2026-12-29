@@ -29,6 +29,18 @@ IP_ADAPTER_WEIGHT = os.environ.get(
     "IP_ADAPTER_WEIGHT", "ip-adapter-plus-face_sdxl_vit-h.safetensors"
 )
 
+# Official FaceFusion 3.3.0 arcface_128 5-point template (normalized to [0, 1])
+ARCFACE_128_TEMPLATE = np.array(
+    [
+        [0.36167656, 0.40387734],
+        [0.63696719, 0.40235469],
+        [0.50019687, 0.56044219],
+        [0.38710391, 0.72160547],
+        [0.61507734, 0.72034453],
+    ],
+    dtype=np.float32,
+)
+
 DEFAULT_HEAD_SWAP_PROMPT = (
     "exact real facial identity preserved, zero alteration to eyes nose mouth or face shape, "
     "photorealistic raw photo, seamless natural hair and neck integration, "
@@ -40,9 +52,13 @@ DEFAULT_HEAD_SWAP_NEGATIVE = (
 )
 
 _FACE_APP: FaceAnalysis | None = None
-_SWAPPER: Any = None
-_GFPGAN_SESSION: ort.InferenceSession | None = None
-_GFPGAN_TRIED = False
+_HYPERSWAP_SESSION: ort.InferenceSession | None = None
+_HYPERSWAP_TRIED = False
+_FALLBACK_INSWAPPER: Any = None
+_XSEG_SESSION: ort.InferenceSession | None = None
+_XSEG_TRIED = False
+_ENHANCER_SESSION: ort.InferenceSession | None = None
+_ENHANCER_TRIED = False
 _INPAINT_PIPE: StableDiffusionXLInpaintPipeline | None = None
 
 
@@ -68,32 +84,71 @@ def _get_face_app() -> FaceAnalysis:
     return app
 
 
-def _get_swapper() -> Any:
-    global _SWAPPER
-    if _SWAPPER is not None:
-        return _SWAPPER
+def _get_hyperswap_session() -> ort.InferenceSession | None:
+    """Load FaceFusion 3.3.0 flagship HyperSwap 256x256 ONNX model (4x resolution of inswapper_128)."""
+    global _HYPERSWAP_SESSION, _HYPERSWAP_TRIED
+    if _HYPERSWAP_TRIED:
+        return _HYPERSWAP_SESSION
+    _HYPERSWAP_TRIED = True
+    os.makedirs(SWAP_CACHE_DIR, exist_ok=True)
+    try:
+        model_path = hf_hub_download(
+            repo_id="facefusion/models-3.3.0",
+            filename="hyperswap_1a_256.onnx",
+            cache_dir=SWAP_CACHE_DIR,
+        )
+        _HYPERSWAP_SESSION = ort.InferenceSession(model_path, providers=_ort_providers())
+        return _HYPERSWAP_SESSION
+    except Exception:
+        return None
+
+
+def _get_fallback_inswapper() -> Any:
+    global _FALLBACK_INSWAPPER
+    if _FALLBACK_INSWAPPER is not None:
+        return _FALLBACK_INSWAPPER
     os.makedirs(SWAP_CACHE_DIR, exist_ok=True)
     model_path = hf_hub_download(
         repo_id="ezioruan/inswapper_128.onnx",
         filename="inswapper_128.onnx",
         cache_dir=SWAP_CACHE_DIR,
     )
-    _SWAPPER = insightface.model_zoo.get_model(
+    _FALLBACK_INSWAPPER = insightface.model_zoo.get_model(
         model_path,
         providers=_ort_providers(),
     )
-    return _SWAPPER
+    return _FALLBACK_INSWAPPER
 
 
-def _get_gfpgan_session() -> ort.InferenceSession | None:
-    global _GFPGAN_SESSION, _GFPGAN_TRIED
-    if _GFPGAN_TRIED:
-        return _GFPGAN_SESSION
-    _GFPGAN_TRIED = True
+def _get_xseg_session() -> ort.InferenceSession | None:
+    """Load FaceFusion xseg_3 occlusion mask model for hair/hand/glass-aware compositing."""
+    global _XSEG_SESSION, _XSEG_TRIED
+    if _XSEG_TRIED:
+        return _XSEG_SESSION
+    _XSEG_TRIED = True
+    os.makedirs(SWAP_CACHE_DIR, exist_ok=True)
+    try:
+        path = hf_hub_download(
+            repo_id="facefusion/models-3.2.0",
+            filename="xseg_3.onnx",
+            cache_dir=SWAP_CACHE_DIR,
+        )
+        _XSEG_SESSION = ort.InferenceSession(path, providers=_ort_providers())
+        return _XSEG_SESSION
+    except Exception:
+        return None
+
+
+def _get_enhancer_session() -> ort.InferenceSession | None:
+    """Load GPEN-BFR-512 ONNX (identity-faithful 512px restoration), falling back to GFPGAN 1.4."""
+    global _ENHANCER_SESSION, _ENHANCER_TRIED
+    if _ENHANCER_TRIED:
+        return _ENHANCER_SESSION
+    _ENHANCER_TRIED = True
     os.makedirs(SWAP_CACHE_DIR, exist_ok=True)
     candidates = [
+        ("facefusion/models-3.0.0", "gpen_bfr_512.onnx"),
         ("facefusion/models-3.0.0", "gfpgan_1.4.onnx"),
-        ("bluefoxcreation/GFPGAN-ONNX", "GFPGANv1.4.onnx"),
     ]
     for repo_id, filename in candidates:
         try:
@@ -102,8 +157,8 @@ def _get_gfpgan_session() -> ort.InferenceSession | None:
                 filename=filename,
                 cache_dir=SWAP_CACHE_DIR,
             )
-            _GFPGAN_SESSION = ort.InferenceSession(path, providers=_ort_providers())
-            return _GFPGAN_SESSION
+            _ENHANCER_SESSION = ort.InferenceSession(path, providers=_ort_providers())
+            return _ENHANCER_SESSION
         except Exception:
             continue
     return None
@@ -201,19 +256,137 @@ def _color_transfer_lab(src_bgr: np.ndarray, ref_bgr: np.ndarray, mask: np.ndarr
         r_vals = ref_lab[:, :, ch][valid]
         s_mean, s_std = float(s_vals.mean()), max(1e-3, float(s_vals.std()))
         r_mean, r_std = float(r_vals.mean()), max(1e-3, float(r_vals.std()))
-        scale = 0.55 * (r_std / s_std) + 0.45
-        target_mean = 0.55 * r_mean + 0.45 * s_mean
+        scale = 0.50 * (r_std / s_std) + 0.50
+        target_mean = 0.50 * r_mean + 0.50 * s_mean
         out_lab[:, :, ch] = np.clip((src_lab[:, :, ch] - s_mean) * scale + target_mean, 0, 255)
     return cv2.cvtColor(out_lab.astype(np.uint8), cv2.COLOR_LAB2BGR)
 
 
-def _restore_face_gfpgan(
+def _compute_occlusion_mask(crop_bgr: np.ndarray, xseg_session: ort.InferenceSession | None) -> np.ndarray:
+    """Build a 256x256 soft mask combining box-feathering + xseg_3 occlusion segmentation."""
+    h, w = crop_bgr.shape[:2]
+    # Base smooth inner box mask (avoids hard square border artifacts)
+    base = np.zeros((h, w), dtype=np.float32)
+    pad = int(round(min(h, w) * 0.08))
+    base[pad : h - pad, pad : w - pad] = 1.0
+    k = max(15, (min(h, w) // 10) | 1)
+    base = cv2.GaussianBlur(base, (k, k), 0)
+
+    if xseg_session is None:
+        return base
+
+    try:
+        inp_meta = xseg_session.get_inputs()[0]
+        inp_shape = inp_meta.shape
+        rgb = cv2.cvtColor(
+            cv2.resize(crop_bgr, (256, 256), interpolation=cv2.INTER_LINEAR),
+            cv2.COLOR_BGR2RGB,
+        ).astype(np.float32) / 255.0
+        # Handle both NHWC (1, 256, 256, 3) and NCHW (1, 3, 256, 256) xseg exports
+        if len(inp_shape) == 4 and inp_shape[1] == 3:
+            tensor = np.transpose(rgb, (2, 0, 1))[None, ...]
+        else:
+            tensor = rgb[None, ...]
+        raw_mask = xseg_session.run(None, {inp_meta.name: tensor.astype(np.float32)})[0][0]
+        raw_mask = np.squeeze(raw_mask).astype(np.float32)
+        if raw_mask.ndim == 3:
+            raw_mask = raw_mask[0] if raw_mask.shape[0] == 1 else raw_mask[:, :, 0]
+        raw_mask = np.clip(raw_mask, 0.0, 1.0)
+        if raw_mask.shape[:2] != (h, w):
+            raw_mask = cv2.resize(raw_mask, (w, h), interpolation=cv2.INTER_LINEAR)
+        raw_mask = cv2.GaussianBlur(raw_mask, (9, 9), 0)
+        return np.clip(base * raw_mask, 0.0, 1.0)
+    except Exception:
+        return base
+
+
+def _swap_face_hyperswap_256(
+    *,
+    frame_bgr: np.ndarray,
+    tgt_face: Any,
+    src_face: Any,
+    session: ort.InferenceSession,
+    xseg_session: ort.InferenceSession | None,
+) -> np.ndarray:
+    """Run FaceFusion 3.3.0 HyperSwap 256x256 ONNX inference + occlusion-aware paste-back."""
+    dst_pts = ARCFACE_128_TEMPLATE * 256.0
+    src_pts = np.array(tgt_face.kps, dtype=np.float32)
+    M, _ = cv2.estimateAffinePartial2D(
+        src_pts,
+        dst_pts,
+        method=cv2.RANSAC,
+        ransacReprojThreshold=100.0,
+    )
+    if M is None:
+        return frame_bgr
+
+    crop_bgr = cv2.warpAffine(
+        frame_bgr,
+        M,
+        (256, 256),
+        borderMode=cv2.BORDER_REPLICATE,
+        flags=cv2.INTER_AREA,
+    )
+
+    # Official FaceFusion HyperSwap normalization: RGB, mean=0.5, std=0.5 -> [-1, 1]
+    crop_rgb = crop_bgr[:, :, ::-1].astype(np.float32) / 255.0
+    crop_norm = (crop_rgb - 0.5) / 0.5
+    target_tensor = np.transpose(crop_norm, (2, 0, 1))[None, ...].astype(np.float32)
+
+    # L2-normalized ArcFace 512-d embedding (direct, no emap)
+    emb = getattr(src_face, "normed_embedding", None)
+    if emb is None:
+        raw_emb = np.array(src_face.embedding, dtype=np.float32)
+        emb = raw_emb / max(1e-6, float(np.linalg.norm(raw_emb)))
+    source_tensor = np.array(emb, dtype=np.float32).reshape((1, -1))
+
+    inputs: dict[str, np.ndarray] = {}
+    for inp in session.get_inputs():
+        if inp.name == "source":
+            inputs[inp.name] = source_tensor
+        elif inp.name == "target":
+            inputs[inp.name] = target_tensor
+
+    out = session.run(None, inputs)[0][0]
+    out = np.transpose(out, (1, 2, 0))
+    out = np.clip(out * 0.5 + 0.5, 0.0, 1.0)
+    swapped_crop_bgr = (out[:, :, ::-1] * 255.0).astype(np.uint8)
+
+    mask_256 = _compute_occlusion_mask(crop_bgr, xseg_session)
+    swapped_crop_bgr = _color_transfer_lab(swapped_crop_bgr, crop_bgr, mask_256)
+
+    inv_M = cv2.invertAffineTransform(M)
+    h, w = frame_bgr.shape[:2]
+    warped_face = cv2.warpAffine(
+        swapped_crop_bgr,
+        inv_M,
+        (w, h),
+        flags=cv2.INTER_LANCZOS4,
+        borderMode=cv2.BORDER_TRANSPARENT,
+    )
+    warped_mask = cv2.warpAffine(
+        mask_256,
+        inv_M,
+        (w, h),
+        flags=cv2.INTER_LINEAR,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=0.0,
+    )
+    mask3 = np.clip(warped_mask, 0.0, 1.0)[:, :, None]
+    composited = (
+        warped_face.astype(np.float32) * mask3
+        + frame_bgr.astype(np.float32) * (1.0 - mask3)
+    )
+    return np.clip(composited, 0, 255).astype(np.uint8)
+
+
+def _restore_face_512(
     frame_bgr: np.ndarray,
     bbox: np.ndarray,
     session: ort.InferenceSession,
-    blend_weight: float = 0.38,
+    blend_weight: float = 0.42,
 ) -> np.ndarray:
-    """Run pure-ONNX GFPGANv1.4 512x512 face restoration on the swapped bbox."""
+    """Run GPEN-BFR-512 (or GFPGAN 1.4) 512x512 restoration with identity-preserving blend."""
     h, w = frame_bgr.shape[:2]
     x1, y1, x2, y2 = [float(v) for v in bbox[:4]]
     bw, bh = x2 - x1, y2 - y1
@@ -275,17 +448,13 @@ def _diffusion_repaint_head_roi(
     denoise_strength: float,
     seed: int,
 ) -> np.ndarray:
-    """Prompt-guided RealVisXL + IP-Adapter Face inpainting on a tight head+hair+neck ROI.
-
-    Redraws head, hair, lighting, shadows, and neck transition naturally with zero 2D paste seams.
-    """
+    """Face-protected RING mask RealVisXL + IP-Adapter Face inpainting for hair/head/neck."""
     h, w = frame_bgr.shape[:2]
     x1, y1, x2, y2 = [float(v) for v in bbox[:4]]
     bw, bh = max(16.0, x2 - x1), max(16.0, y2 - y1)
     cx = (x1 + x2) * 0.5
-    # Center slightly above mid-face to capture full hair + forehead + neck
-    cy = (y1 + y2) * 0.5 - bh * 0.12
-    roi_side = max(bw, bh) * 2.75
+    cy = (y1 + y2) * 0.5 - bh * 0.14
+    roi_side = max(bw, bh) * 2.85
 
     rx1 = max(0, int(round(cx - roi_side * 0.5)))
     ry1 = max(0, int(round(cy - roi_side * 0.5)))
@@ -303,19 +472,16 @@ def _diffusion_repaint_head_roi(
     )
     roi_pil = Image.fromarray(roi_rgb_768)
 
-    # Build face-protected RING mask in ROI coordinates:
-    # - Outer ellipse covers hair, ears, forehead top, and neck transition (value = 1.0)
-    # - Inner face ellipse protects eyes, nose, mouth, and cheeks (value = 0.0) so diffusion
-    #   NEVER alters the person's real facial identity!
+    # Face-protected RING mask: outer ellipse = hair/head/neck, inner ellipse = protected face
     mask_np = np.zeros((crop_h, crop_w), dtype=np.float32)
     rel_cx = int(round(cx - rx1))
     rel_cy = int(round(cy - ry1))
-    rad_x = int(max(12, bw * 0.88))
-    rad_y = int(max(12, bh * 1.04))
+    rad_x = int(max(12, bw * 0.92))
+    rad_y = int(max(12, bh * 1.08))
     cv2.ellipse(mask_np, (rel_cx, rel_cy), (rad_x, rad_y), 0, 0, 360, 1.0, -1)
 
     face_rel_cy = int(round(((y1 + y2) * 0.5) - ry1))
-    inner_rx = int(max(8, bw * 0.45))
+    inner_rx = int(max(8, bw * 0.46))
     inner_ry = int(max(8, bh * 0.52))
     cv2.ellipse(mask_np, (rel_cx, face_rel_cy), (inner_rx, inner_ry), 0, 0, 360, 0.0, -1)
 
@@ -332,9 +498,9 @@ def _diffusion_repaint_head_roi(
         "ip_adapter_image": ref_face_pil,
         "height": inpaint_size,
         "width": inpaint_size,
-        "strength": max(0.25, min(0.65, float(denoise_strength))),
-        "num_inference_steps": 16,
-        "guidance_scale": 4.8,
+        "strength": max(0.25, min(0.75, float(denoise_strength))),
+        "num_inference_steps": 18,
+        "guidance_scale": 5.0,
         "generator": generator,
     }
     if compel_embeds is not None:
@@ -348,7 +514,6 @@ def _diffusion_repaint_head_roi(
     out_bgr = cv2.cvtColor(np.array(out_pil), cv2.COLOR_RGB2BGR)
     out_bgr = cv2.resize(out_bgr, (crop_w, crop_h), interpolation=cv2.INTER_LANCZOS4)
 
-    # Color-harmonize boundaries and composite smoothly back onto full frame
     out_bgr = _color_transfer_lab(out_bgr, roi_bgr, soft_mask)
     mask3 = soft_mask[:, :, None]
     composited = (
@@ -374,7 +539,7 @@ def run_video_swap(job_input: dict[str, Any]) -> dict[str, Any]:
     negative_prompt = (
         str(job_input.get("negative_prompt") or "").strip() or DEFAULT_HEAD_SWAP_NEGATIVE
     )
-    denoise_strength = float(job_input.get("denoise_strength") or 0.38)
+    denoise_strength = float(job_input.get("denoise_strength") or 0.45)
     seed = int(job_input.get("seed") or 424242)
 
     if not video_url:
@@ -400,8 +565,6 @@ def run_video_swap(job_input: dict[str, Any]) -> dict[str, Any]:
                 f_v.write(v_resp.content)
 
         ffmpeg_bin = shutil.which("ffmpeg") or "ffmpeg"
-        # Normalize / optionally trim input video.
-        # For diffusion head_swap, cap FPS to 15fps for crisp motion + fast A40 throughput.
         vf_filters = ["scale='min(1280,trunc(iw/2)*2)':'-2'"]
         if swap_mode == "head_swap":
             vf_filters.append("fps=15")
@@ -436,15 +599,16 @@ def run_video_swap(job_input: dict[str, Any]) -> dict[str, Any]:
         subprocess.run(trim_cmd, check=True)
 
         face_app = _get_face_app()
-        swapper = _get_swapper()
-        gfpgan = _get_gfpgan_session() if enhance_face else None
+        hyperswap = _get_hyperswap_session()
+        fallback_swapper = None if hyperswap is not None else _get_fallback_inswapper()
+        xseg = _get_xseg_session()
+        enhancer = _get_enhancer_session() if enhance_face else None
 
         src_faces = face_app.get(src_bgr)
         src_face = _pick_primary_face(src_faces)
         if src_face is None:
             return {"error": "No face detected in source face image"}
 
-        # Load RealVisXL Inpaint + IP-Adapter Face for prompt-guided head_swap
         inpaint_pipe: StableDiffusionXLInpaintPipeline | None = None
         compel_embeds: dict[str, Any] | None = None
         if swap_mode == "head_swap":
@@ -470,6 +634,17 @@ def run_video_swap(job_input: dict[str, Any]) -> dict[str, Any]:
         frames_processed = 0
         faces_swapped = 0
 
+        def _apply_swap(img_bgr: np.ndarray, t_face: Any) -> np.ndarray:
+            if hyperswap is not None:
+                return _swap_face_hyperswap_256(
+                    frame_bgr=img_bgr,
+                    tgt_face=t_face,
+                    src_face=src_face,
+                    session=hyperswap,
+                    xseg_session=xseg,
+                )
+            return fallback_swapper.get(img_bgr, t_face, src_face, paste_back=True)
+
         try:
             while True:
                 ok, frame = cap.read()
@@ -483,11 +658,10 @@ def run_video_swap(job_input: dict[str, Any]) -> dict[str, Any]:
                     prev_center = np.array([(b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5])
                     ema_bbox = b.copy() if ema_bbox is None else (0.72 * b + 0.28 * ema_bbox)
 
-                    # Step 1: Neural face identity lock preserving 100% of real 3D pose/expression
-                    swapped = swapper.get(frame, tgt_face, src_face, paste_back=True)
+                    # Step 1: Flagship HyperSwap 256x256 + XSeg-3 occlusion mask
+                    swapped = _apply_swap(frame, tgt_face)
 
-                    # Step 2 (Head Swap): Prompt-guided RealVisXL Inpainting + IP-Adapter Face
-                    # Redraws hair, head contour, shadows, and lighting seamlessly (zero 2D paste!)
+                    # Step 2 (Head Swap): Face-protected Ring Mask RealVisXL + IP-Adapter Face
                     if swap_mode == "head_swap" and inpaint_pipe is not None:
                         swapped = _diffusion_repaint_head_roi(
                             frame_bgr=swapped,
@@ -500,19 +674,18 @@ def run_video_swap(job_input: dict[str, Any]) -> dict[str, Any]:
                             denoise_strength=denoise_strength,
                             seed=seed,
                         )
-                        # Re-lock fine facial identity after diffusion repaint
                         ref_faces_post = face_app.get(swapped)
                         post_face = _pick_primary_face(ref_faces_post, prev_center=prev_center)
                         if post_face is not None:
-                            swapped = swapper.get(swapped, post_face, src_face, paste_back=True)
+                            swapped = _apply_swap(swapped, post_face)
 
-                    # Step 3: Gentle GFPGAN 512px HD restoration (38% blend preserves exact real identity)
-                    if gfpgan is not None:
-                        swapped = _restore_face_gfpgan(
+                    # Step 3: Identity-faithful GPEN-BFR-512 restoration (42% blend)
+                    if enhancer is not None:
+                        swapped = _restore_face_512(
                             swapped,
                             ema_bbox,
-                            gfpgan,
-                            blend_weight=0.38,
+                            enhancer,
+                            blend_weight=0.42,
                         )
 
                     writer.write(swapped)
@@ -572,6 +745,8 @@ def run_video_swap(job_input: dict[str, Any]) -> dict[str, Any]:
         "frames_processed": frames_processed,
         "faces_swapped": faces_swapped,
         "swap_mode": swap_mode,
+        "swapper_model": "hyperswap_1a_256" if hyperswap is not None else "inswapper_128",
+        "xseg_enabled": xseg is not None,
         "diffusion_head_swap": swap_mode == "head_swap",
-        "enhanced": gfpgan is not None,
+        "enhanced": enhancer is not None,
     }
