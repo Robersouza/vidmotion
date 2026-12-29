@@ -198,6 +198,13 @@ export function UploadDropzone({
   const [trimStart, setTrimStart] = useState<number>(0);
   const [trimEnd, setTrimEnd] = useState<number>(5);
   const [enhanceSwapFace, setEnhanceSwapFace] = useState<boolean>(true);
+  const [swapPrompt, setSwapPrompt] = useState<string>(
+    "photorealistic raw photo, seamless natural head and hair integration, matching scene lighting and shadows, realistic skin texture, natural neck transition, 8k uhd, sharp focus"
+  );
+  const [swapNegativePrompt, setSwapNegativePrompt] = useState<string>(
+    "pasted head, visible seam, harsh edge, blurry, deformed face, distorted eyes, unnatural lighting, plastic skin, watermark"
+  );
+  const [swapDenoiseStrength, setSwapDenoiseStrength] = useState<number>(0.45);
 
   // Undress controls
   const [undressStyle, setUndressStyle] = useState<
@@ -521,6 +528,10 @@ export function UploadDropzone({
         payload = {
           source_key: vidKey,
           mode: videoSwapKind,
+          user_prompt:
+            videoSwapProvider === "runpod" && videoSwapKind === "head_swap_video"
+              ? swapPrompt.trim() || null
+              : null,
           params:
             videoSwapProvider === "runpod"
               ? {
@@ -530,6 +541,13 @@ export function UploadDropzone({
                   trim_start: trimStart,
                   trim_end: trimEnd,
                   enhance_face: enhanceSwapFace,
+                  ...(videoSwapKind === "head_swap_video"
+                    ? {
+                        prompt: swapPrompt.trim() || undefined,
+                        negative_prompt: swapNegativePrompt.trim() || undefined,
+                        denoise_strength: swapDenoiseStrength,
+                      }
+                    : {}),
                 }
               : videoSwapKind === "head_swap_video"
                 ? {
@@ -1254,6 +1272,56 @@ export function UploadDropzone({
                     />
                   </div>
                 </div>
+                {videoSwapProvider === "runpod" && videoSwapKind === "head_swap_video" && (
+                  <div className="space-y-2.5 rounded-lg border border-primary/35 bg-primary/10 p-3">
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-semibold text-foreground">
+                        Prompt de Integração da Cabeça (Difusão RealVisXL + IP-Adapter)
+                      </label>
+                      <span className="text-[10px] text-muted-foreground">
+                        {swapPrompt.length}/2500
+                      </span>
+                    </div>
+                    <textarea
+                      rows={3}
+                      maxLength={2500}
+                      value={swapPrompt}
+                      onChange={(e) => setSwapPrompt(e.target.value)}
+                      placeholder="Descreva cabelo, iluminação, textura de pele e integração natural com o vídeo..."
+                      className="w-full rounded-lg border border-input bg-background px-2.5 py-1.5 text-xs leading-relaxed"
+                    />
+                    <input
+                      type="text"
+                      maxLength={1000}
+                      value={swapNegativePrompt}
+                      onChange={(e) => setSwapNegativePrompt(e.target.value)}
+                      placeholder="Prompt negativo (ex.: pasted head, visible seam, blurry, distorted eyes)"
+                      className="w-full rounded-lg border border-input bg-background px-2.5 py-1.5 text-xs"
+                    />
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-xs">
+                        <label className="font-medium">
+                          Força da difusão (redesenho de cabelo, luz e contorno)
+                        </label>
+                        <span className="font-mono text-muted-foreground">
+                          {Math.round(swapDenoiseStrength * 100)}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.3}
+                        max={0.65}
+                        step={0.05}
+                        value={swapDenoiseStrength}
+                        onChange={(e) => setSwapDenoiseStrength(Number(e.target.value))}
+                        className="w-full accent-primary"
+                      />
+                      <p className="text-[10px] text-muted-foreground">
+                        40%–50% é o equilíbrio ideal: redesenha cabelo e iluminação sem perder o movimento do vídeo.
+                      </p>
+                    </div>
+                  </div>
+                )}
                 {videoSwapProvider === "runpod" && (
                   <label className="flex items-center gap-2 text-xs text-foreground cursor-pointer">
                     <input

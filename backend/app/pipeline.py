@@ -1280,6 +1280,13 @@ async def _execute_runpod_video_swap(
     trim_start = float(params.get("trim_start") or 0.0)
     trim_end = float(params.get("trim_end") or 0.0)
     enhance_face = bool(params.get("enhance_face", True))
+    swap_prompt = (job.user_prompt or "").strip() or str(params.get("prompt") or "").strip() or None
+    swap_negative = str(params.get("negative_prompt") or "").strip() or None
+    denoise_strength = float(params.get("denoise_strength") or 0.45)
+    seed = job.video_seed if job.video_seed is not None else random.randint(0, 2**31 - 1)
+    job.video_seed = seed
+    if swap_prompt:
+        job.compiled_prompt = swap_prompt
 
     started_at = _now_utc().isoformat()
     max_retries = MAX_RETRIES_BY_STEP["direct"]
@@ -1308,9 +1315,9 @@ async def _execute_runpod_video_swap(
         job,
         progress=30,
         stage_label=(
-            "Processando Head Swap (cabeça inteira + HD) no RunPod GPU..."
+            "Processando Head Swap por difusão guiada por prompt (RealVisXL + GFPGAN) no RunPod GPU..."
             if swap_mode == "head_swap"
-            else "Processando Face Swap (rosto + HD) no RunPod GPU..."
+            else "Processando Face Swap (rosto + GFPGAN HD) no RunPod GPU..."
         ),
     )
 
@@ -1325,6 +1332,10 @@ async def _execute_runpod_video_swap(
                 trim_start=trim_start,
                 trim_end=trim_end,
                 enhance_face=enhance_face,
+                prompt=swap_prompt,
+                negative_prompt=swap_negative,
+                denoise_strength=denoise_strength,
+                seed=seed,
             )
             out_video_key = build_output_video_key(user_id=job.user_id, job_id=job.id)
             await storage.put_object(

@@ -668,6 +668,7 @@ async def test_runpod_video_swap_head_and_face_skips_deepstrip(
         json={
             "source_key": vid_key,
             "mode": "head_swap_video",
+            "user_prompt": "seamless natural head and hair integration, warm lighting",
             "params": {
                 "provider": "runpod",
                 "video_key": vid_key,
@@ -675,6 +676,8 @@ async def test_runpod_video_swap_head_and_face_skips_deepstrip(
                 "trim_start": 0,
                 "trim_end": 5,
                 "enhance_face": True,
+                "negative_prompt": "pasted head, seam",
+                "denoise_strength": 0.45,
             },
             "consent": True,
         },
@@ -732,3 +735,6 @@ async def test_runpod_video_swap_head_and_face_skips_deepstrip(
     assert captured[0]["task"] == "video_swap"
     assert captured[0]["swap_mode"] == "head_swap"
     assert captured[0]["enhance_face"] is True
+    assert captured[0]["prompt"] == "seamless natural head and hair integration, warm lighting"
+    assert captured[0]["negative_prompt"] == "pasted head, seam"
+    assert captured[0]["denoise_strength"] == 0.45

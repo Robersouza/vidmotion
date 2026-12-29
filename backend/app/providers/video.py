@@ -456,20 +456,30 @@ class RunPodVideoProvider:
         trim_start: float = 0.0,
         trim_end: float = 0.0,
         enhance_face: bool = True,
+        prompt: str | None = None,
+        negative_prompt: str | None = None,
+        denoise_strength: float = 0.45,
+        seed: int | None = None,
     ) -> VideoGenerationResult:
-        """Run Face Swap or Head Swap on a reference video via RunPod Serverless."""
+        """Run Face Swap or prompt-guided Diffusion Head Swap on a reference video via RunPod GPU."""
         run_url = f"{self._api_base_url}/{self._endpoint_id}/run"
-        payload = {
-            "input": {
-                "task": "video_swap",
-                "video_url": video_url,
-                "face_url": face_url,
-                "swap_mode": swap_mode,
-                "trim_start": float(trim_start),
-                "trim_end": float(trim_end),
-                "enhance_face": bool(enhance_face),
-            }
+        input_payload: dict[str, Any] = {
+            "task": "video_swap",
+            "video_url": video_url,
+            "face_url": face_url,
+            "swap_mode": swap_mode,
+            "trim_start": float(trim_start),
+            "trim_end": float(trim_end),
+            "enhance_face": bool(enhance_face),
+            "denoise_strength": float(denoise_strength),
         }
+        if prompt and prompt.strip():
+            input_payload["prompt"] = prompt.strip()
+        if negative_prompt and negative_prompt.strip():
+            input_payload["negative_prompt"] = negative_prompt.strip()
+        if seed is not None:
+            input_payload["seed"] = int(seed)
+        payload = {"input": input_payload}
         submit_resp = await self._request("POST", run_url, json_body=payload)
         submit_data = _safe_json(submit_resp)
         if submit_resp.status_code == 402:
