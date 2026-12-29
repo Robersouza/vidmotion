@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Eye,
+  Film,
   Loader2,
   Radio,
   RefreshCw,
@@ -327,12 +328,18 @@ export function JobList({
                   className="flex flex-col gap-4 p-4 sm:flex-row sm:items-center sm:justify-between"
                 >
                   <div className="flex items-center gap-4 min-w-0">
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src={job.source_url}
-                      alt={`Miniatura do job ${job.id}`}
-                      className="h-14 w-14 flex-shrink-0 rounded-md border border-border bg-muted object-cover"
-                    />
+                    {/\.(mp4|webm|mov)$/i.test(job.source_key) ? (
+                      <div className="flex h-14 w-14 flex-shrink-0 items-center justify-center rounded-md border border-border bg-secondary">
+                        <Film className="h-6 w-6 text-primary" />
+                      </div>
+                    ) : (
+                      /* eslint-disable-next-line @next/next/no-img-element */
+                      <img
+                        src={job.source_url}
+                        alt={`Miniatura do job ${job.id}`}
+                        className="h-14 w-14 flex-shrink-0 rounded-md border border-border bg-muted object-cover"
+                      />
+                    )}
                     <div className="min-w-0 space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-mono text-sm font-medium">

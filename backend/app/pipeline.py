@@ -69,18 +69,31 @@ def _transcode_webm_to_mp4_sync(webm_bytes: bytes) -> bytes:
             [
                 ffmpeg_bin,
                 "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
                 "-threads",
                 "2",
                 "-i",
                 in_path,
+                "-map",
+                "0:v:0",
+                "-map",
+                "0:a:0?",
+                "-vf",
+                "scale=trunc(iw/2)*2:trunc(ih/2)*2",
                 "-c:v",
                 "libx264",
                 "-preset",
-                "veryfast",
+                "ultrafast",
+                "-crf",
+                "23",
                 "-pix_fmt",
                 "yuv420p",
                 "-c:a",
                 "aac",
+                "-b:a",
+                "128k",
                 "-movflags",
                 "+faststart",
                 out_path,
@@ -90,8 +103,10 @@ def _transcode_webm_to_mp4_sync(webm_bytes: bytes) -> bytes:
             check=False,
         )
         if proc.returncode != 0 or not os.path.exists(out_path):
-            stderr_tail = (proc.stderr or b"").decode("utf-8", errors="ignore")[-300:]
-            raise RetryableProviderError(f"ffmpeg webm->mp4 failed: {stderr_tail}")
+            stderr_tail = (proc.stderr or b"").decode("utf-8", errors="ignore")[-400:]
+            raise RetryableProviderError(
+                f"ffmpeg webm->mp4 failed (rc={proc.returncode}): {stderr_tail}"
+            )
         with open(out_path, "rb") as f_out:
             return f_out.read()
 
