@@ -86,6 +86,7 @@ export function JobList({
   const [reanimateRecreateScene, setReanimateRecreateScene] = useState(false);
   const [reanimateResolution, setReanimateResolution] = useState<"480p" | "720p">("480p");
   const [reanimateDuration, setReanimateDuration] = useState<number>(5);
+  const [videoAspectRatios, setVideoAspectRatios] = useState<Record<string, string>>({});
   const [selectingPersonId, setSelectingPersonId] = useState<string | null>(null);
   const [selectedJob, setSelectedJob] = useState<JobItem | null>(null);
   const [detailLoadingId, setDetailLoadingId] = useState<string | null>(null);
@@ -194,7 +195,7 @@ export function JobList({
     }
   }
 
-  async function handleReanimate(jobId: string) {
+  async function handleReanimate(jobId: string, rebuildBaseFrame = false) {
     setError(null);
     setReanimating(true);
     try {
@@ -205,6 +206,7 @@ export function JobList({
         duration_s: reanimateDuration,
         recreate_scene: reanimateRecreateScene,
         raw_prompt: true,
+        rebuild_base_frame: rebuildBaseFrame,
       });
       setSelectedJob(null);
       await onRefresh();
@@ -501,12 +503,26 @@ export function JobList({
               </div>
             )}
             {selectedJob.result_video_url && (
-              <div className="mt-3">
+              <div className="mt-3 flex justify-center">
                 <video
                   src={selectedJob.result_video_url}
                   controls
                   playsInline
-                  className="max-h-96 w-full rounded-md border border-border bg-black"
+                  onLoadedMetadata={(e) => {
+                    const v = e.currentTarget;
+                    if (v.videoWidth > 0 && v.videoHeight > 0) {
+                      setVideoAspectRatios((prev) => ({
+                        ...prev,
+                        [selectedJob.id]: `${v.videoWidth} / ${v.videoHeight}`,
+                      }));
+                    }
+                  }}
+                  style={
+                    videoAspectRatios[selectedJob.id]
+                      ? { aspectRatio: videoAspectRatios[selectedJob.id] }
+                      : undefined
+                  }
+                  className="max-h-[540px] w-auto max-w-full rounded-md border border-border bg-black object-contain"
                 />
               </div>
             )}
@@ -568,15 +584,26 @@ export function JobList({
                       <option value={10}>10s</option>
                     </select>
                   </div>
-                  <button
-                    type="button"
-                    disabled={reanimating}
-                    onClick={() => void handleReanimate(selectedJob.id)}
-                    className="btn-neon-cta inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs disabled:opacity-50"
-                  >
-                    {reanimating && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                    Reanimar vídeo agora
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={reanimating}
+                      onClick={() => void handleReanimate(selectedJob.id, true)}
+                    >
+                      Refazer o frame
+                    </Button>
+                    <button
+                      type="button"
+                      disabled={reanimating}
+                      onClick={() => void handleReanimate(selectedJob.id, false)}
+                      className="btn-neon-cta inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs disabled:opacity-50"
+                    >
+                      {reanimating && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                      Reanimar vídeo agora
+                    </button>
+                  </div>
                 </div>
               </div>
             )}

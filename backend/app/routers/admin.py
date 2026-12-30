@@ -139,6 +139,7 @@ class AdminTemplateCreate(BaseModel):
     slug: str
     name_pt: str
     category: str = "geral"
+    frame_fit: str = "medium"
     tags: list[str] = Field(default_factory=list)
     block_1: str = ""
     block_2: str = ""
@@ -162,6 +163,7 @@ class AdminTemplatePatch(BaseModel):
     slug: str | None = None
     name_pt: str | None = None
     category: str | None = None
+    frame_fit: str | None = None
     tags: list[str] | None = None
     block_1: str | None = None
     block_2: str | None = None
@@ -201,6 +203,7 @@ def _serialize_admin_template(
         "slug": tpl.slug,
         "name_pt": tpl.name_pt,
         "category": tpl.category,
+        "frame_fit": tpl.frame_fit,
         "tags": list(tpl.tags or []),
         "block_1": tpl.block_1,
         "block_2": tpl.block_2,
@@ -238,10 +241,13 @@ def _validate_admin_template_dict(data: dict[str, Any]) -> None:
 def _build_template_from_dict(data: dict[str, Any]) -> Template:
     pos, neg = compile_prompt(data, "")
     tags = [str(t).strip() for t in (data.get("tags") or []) if str(t).strip()]
+    raw_fit = str(data.get("frame_fit") or "medium").strip().lower()
+    frame_fit = raw_fit if raw_fit in {"full_body", "medium", "close"} else "medium"
     return Template(
         slug=str(data["slug"]).strip(),
         name_pt=str(data["name_pt"]).strip(),
         category=(str(data.get("category") or "geral").strip() or "geral"),
+        frame_fit=frame_fit,
         tags=tags,
         block_1=str(data["block_1"]).strip(),
         block_2=str(data["block_2"]).strip(),
@@ -449,6 +455,11 @@ async def patch_admin_template(
     tpl.slug = merged["slug"]
     tpl.name_pt = str(merged["name_pt"]).strip()
     tpl.category = (str(merged["category"] or "geral").strip() or "geral")
+    if "frame_fit" in updates and updates["frame_fit"] is not None:
+        raw_fit = str(updates["frame_fit"]).strip().lower()
+        if raw_fit not in {"full_body", "medium", "close"}:
+            _raise_field_422("frame_fit", "frame_fit deve ser full_body, medium ou close.")
+        tpl.frame_fit = raw_fit
     tpl.tags = [str(t).strip() for t in (merged["tags"] or []) if str(t).strip()]
     tpl.block_1 = str(merged["block_1"]).strip()
     tpl.block_2 = str(merged["block_2"]).strip()

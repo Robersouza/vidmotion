@@ -35,6 +35,7 @@ export interface TemplateItem {
   slug: string;
   name_pt: string;
   category?: string;
+  frame_fit?: "full_body" | "medium" | "close";
   duration_s: number;
   credit_cost: number;
   tags?: string[];
@@ -208,6 +209,7 @@ export interface JobItem {
   current_step: string;
   source_faces: number;
   person_id: string | null;
+  source_fit?: "full_body" | "medium" | "close" | null;
   estimated_age: number | null;
   consent_at: string | null;
   credits_held: number;
@@ -699,6 +701,7 @@ export const api = {
       scene_prompt?: string;
       identity_strength?: number;
       raw_prompt?: boolean;
+      rebuild_base_frame?: boolean;
     }
   ): Promise<JobCreateResponse> {
     return apiRequest<JobCreateResponse>(`/v1/jobs/${jobId}/reanimate`, {

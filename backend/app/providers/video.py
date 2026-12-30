@@ -162,6 +162,7 @@ class FalVideoProvider:
             "num_frames": num_frames,
             "frames_per_second": fps,
             "resolution": resolution,
+            "aspect_ratio": "3:4",
             "seed": seed,
             "enable_safety_checker": False,
             "enable_output_safety_checker": False,
@@ -362,6 +363,7 @@ class RunPodVideoProvider:
             "negative_prompt": negative_prompt,
             "duration": duration,
             "resolution": resolution,
+            "aspect_ratio": "3:4",
             "seed": seed,
         }
         if recreate_scene:

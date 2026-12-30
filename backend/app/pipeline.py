@@ -28,6 +28,14 @@ from app.image_validation import (
 )
 from app.models import AudioBed, CreditLedger, Job, Template, User
 from app.ml.compiler import compile_prompt as compile_template_blocks
+from app.ml.frame_fit import (
+    FramingTooCloseError,
+    build_base_frame,
+    compute_source_fit_from_bbox,
+    describe_body_from_person,
+    ensure_base_frame_for_fit,
+    needs_base_frame,
+)
 from app.prompt_compiler import CompiledPrompt, compile_prompt
 from app.providers.deepstrip import (
     DeepStripProtocol,
@@ -290,7 +298,27 @@ async def _run_edit_frame_once(
         chosen = persons[0]
         job.person_id = str(chosen["id"])
         selected_gender = params.get("person_gender") or str(chosen.get("gender") or "") or None
-        job.body_desc = selected_gender
+        if any(
+            chosen.get(k)
+            for k in ("build", "porte", "body_type", "skin_tone", "tom_de_pele", "hair", "cabelo")
+        ):
+            job.body_desc = describe_body_from_person(chosen)
+        else:
+            job.body_desc = selected_gender
+        bbox = chosen.get("bbox")
+        if isinstance(bbox, (list, tuple)) and len(bbox) >= 4 and not job.source_fit:
+            img_h = int(params.get("image_height") or 0)
+            if img_h <= 0 and job.source_key:
+                try:
+                    import io as _io
+                    from PIL import Image as _Image
+
+                    raw_src = await storage.get_object(key=job.source_key)
+                    with _Image.open(_io.BytesIO(raw_src)) as _im:
+                        img_h = int(_im.height)
+                except Exception:
+                    img_h = 1000
+            job.source_fit = compute_source_fit_from_bbox(bbox, img_h or 1000)
         if redis is not None:
             await cache_job_analysis_url(
                 redis,
@@ -1667,6 +1695,7 @@ async def advance(
     read_ttl: int = 3600,
     sleep_fn: Callable[[float], Awaitable[None]] = asyncio.sleep,
     frame_checker: Callable[[bytes, bytes], Awaitable[Any]] | None = None,
+    base_frame_builder: Callable[..., Awaitable[bytes]] | None = None,
     video_qc: Callable[[bytes, bytes], Awaitable[Any]] | None = None,
     audio_mix_runner: Callable[[list[str]], bytes] | None = None,
     seed_count: int = 1,
@@ -1701,6 +1730,7 @@ async def advance(
                 read_ttl=read_ttl,
                 sleep_fn=sleep_fn,
                 frame_checker=frame_checker,
+                base_frame_builder=base_frame_builder,
                 video_qc=video_qc,
                 audio_mix_runner=audio_mix_runner,
                 seed_count=seed_count,
@@ -1723,6 +1753,7 @@ async def _advance_active_job(
     read_ttl: int,
     sleep_fn: Callable[[float], Awaitable[None]],
     frame_checker: Callable[[bytes, bytes], Awaitable[Any]] | None,
+    base_frame_builder: Callable[..., Awaitable[bytes]] | None,
     video_qc: Callable[[bytes, bytes], Awaitable[Any]] | None,
     audio_mix_runner: Callable[[list[str]], bytes] | None,
     seed_count: int,
@@ -1878,6 +1909,88 @@ async def _advance_active_job(
                 "current_step": job.current_step,
                 "result_frame_key": job.result_frame_key,
             }
+
+        # Framing validation / base-frame expansion (IP-Adapter + full-body 3:4) before `animated`
+        force_rebuild_base = bool((job.params or {}).get("force_rebuild_base_frame", False))
+        tpl_for_fit: Template | None = None
+        if job.template_id is not None:
+            tpl_for_fit = (
+                await db.execute(select(Template).where(Template.id == job.template_id))
+            ).scalar_one_or_none()
+        tpl_frame_fit = tpl_for_fit.frame_fit if tpl_for_fit is not None else "medium"
+        effective_source_fit = job.source_fit or str((job.params or {}).get("source_fit") or "")
+        should_build_base = force_rebuild_base or (
+            tpl_for_fit is not None
+            and bool(effective_source_fit)
+            and needs_base_frame(effective_source_fit, tpl_frame_fit)
+        )
+        if (
+            should_build_base
+            and (steps_map.get("base_frame") or {}).get("status") != "done"
+            and (base_frame_builder is not None or force_rebuild_base)
+        ):
+            src_bytes = (
+                await storage.get_object(key=job.source_key) if job.source_key else b""
+            )
+
+            async def _default_pass_chk(_cand: bytes, _ref: bytes) -> Any:
+                return type("_Ok", (), {"passed": True})()
+
+            try:
+                base_bytes, base_attempts = await ensure_base_frame_for_fit(
+                    source_bytes=src_bytes,
+                    source_fit=effective_source_fit or "close",
+                    template_frame_fit=tpl_frame_fit,
+                    body_desc=job.body_desc or "",
+                    base_frame_builder=base_frame_builder or build_base_frame,
+                    checklist_fn=frame_checker or _default_pass_chk,
+                    max_attempts=2,
+                    force_rebuild=force_rebuild_base,
+                )
+            except FramingTooCloseError as exc:
+                job.status = "failed"
+                job.error_code = "framing_too_close"
+                steps_fit = dict(job.steps or {})
+                steps_fit["base_frame"] = {
+                    "status": "failed",
+                    "attempts": exc.attempts,
+                    "source_fit": effective_source_fit,
+                    "frame_fit": tpl_frame_fit,
+                    "detail": exc.message,
+                }
+                job.steps = steps_fit
+                await _refund_held_credits(db, job, reason="refund:framing_too_close")
+                await db.commit()
+                await _emit_job_event(redis, job, stage_label=exc.message)
+                return {
+                    "job_id": str(job.id),
+                    "status": "failed",
+                    "http_status": 422,
+                    "error_code": "framing_too_close",
+                    "detail": exc.message,
+                }
+
+            if base_bytes is not None:
+                out_base_key = build_output_frame_key(
+                    user_id=job.user_id,
+                    job_id=job.id,
+                    ext="jpg",
+                )
+                await storage.put_object(
+                    key=out_base_key,
+                    data=base_bytes,
+                    content_type="image/jpeg",
+                )
+                job.result_frame_key = out_base_key
+                steps_fit = dict(job.steps or {})
+                steps_fit["base_frame"] = {
+                    "status": "done",
+                    "attempts": base_attempts,
+                    "source_fit": effective_source_fit or "close",
+                    "frame_fit": tpl_frame_fit,
+                }
+                job.steps = steps_fit
+                await db.commit()
 
         if (steps_map.get("animated") or {}).get("status") != "done":
             return await _execute_animated_step(

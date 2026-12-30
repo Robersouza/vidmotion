@@ -181,6 +181,7 @@ async def test_fal_video_provider_http_queue_flow_and_error_mapping() -> None:
         "num_frames": 81,
         "frames_per_second": 16,
         "resolution": "480p",
+        "aspect_ratio": "3:4",
         "seed": 424242,
         "enable_safety_checker": False,
         "enable_output_safety_checker": False,

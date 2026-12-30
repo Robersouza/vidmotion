@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 import re
 
+from app.ml.compiler import interpolate_body_desc
+
 PROMPT_SUFFIX = "câmera fixa, movimento natural, luz suave, foco nítido no corpo"
 NEGATIVE_PROMPT = (
     "clothing, fabric, text, watermark, extra fingers, extra limbs, "
@@ -47,7 +49,7 @@ def compile_prompt(
     else:
         raw_base = (prompt_base or "").strip()[:MANUAL_PROMPT_MAX_CHARS]
 
-    interpolated = raw_base.replace("{body_desc}", desc)
+    interpolated = interpolate_body_desc(raw_base, desc)
     cleaned_base = _normalize_whitespace(interpolated).rstrip(", ")
 
     if cleaned_base:

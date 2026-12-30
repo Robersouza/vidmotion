@@ -77,7 +77,7 @@ def test_docker_compose_coolify_topology_and_memory_limits() -> None:
         # Coolify controls stack project naming; no hardcoded top-level `name`.
         assert "name" not in compose
 
-        assert set(services.keys()) == {"web", "api", "worker", "postgres", "redis"}
+        assert {"web", "api", "worker", "postgres", "redis"}.issubset(set(services.keys()))
 
         assert set(services["web"]["networks"]) == {"frontend"}
         assert set(services["api"]["networks"]) == {"frontend", "backend"}

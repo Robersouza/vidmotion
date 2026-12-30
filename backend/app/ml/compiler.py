@@ -7,7 +7,22 @@ POSITIVE_MAX_CHARS = 2500
 NEGATIVE_MAX_CHARS = 1000
 SLUG_RE = re.compile(r"^[a-z0-9-]+$")
 _MULTI_SPACE_RE = re.compile(r"\s+")
+_LEADING_GENDER_RE = re.compile(r"^(mulher|homem|woman|man)\b", re.IGNORECASE)
+_PRECEDING_MULHER_PLACEHOLDER_RE = re.compile(
+    r"\b(?:mulher|woman)\s+\{body_desc\}",
+    re.IGNORECASE,
+)
 BLOCK_FIELDS: tuple[str, ...] = ("block_1", "block_2", "block_3", "block_4", "block_5")
+
+
+def interpolate_body_desc(raw: str, body_desc: str) -> str:
+    """Interpolate `{body_desc}` and remove redundant leading 'mulher'/'woman' when
+    `body_desc` already starts with a gender word.
+    """
+    desc = (body_desc or "").strip()
+    if desc and _LEADING_GENDER_RE.match(desc):
+        raw = _PRECEDING_MULHER_PLACEHOLDER_RE.sub("{body_desc}", raw)
+    return raw.replace("{body_desc}", desc)
 
 
 class SeedError(ValueError):
@@ -75,7 +90,7 @@ def compile_prompt(t: Any, body_desc: str = "") -> tuple[str, str]:
     rendered_blocks: list[str] = []
     for field in BLOCK_FIELDS:
         raw = str(_get_attr_or_key(t, field, "") or "")
-        interpolated = _clean_text(raw.replace("{body_desc}", desc))
+        interpolated = _clean_text(interpolate_body_desc(raw, desc))
         if interpolated:
             rendered_blocks.append(interpolated)
 

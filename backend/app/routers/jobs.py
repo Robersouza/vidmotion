@@ -34,6 +34,13 @@ from app.image_validation import (
     strip_exif_from_bytes,
 )
 from app.ml.age_gate import compute_image_sha256
+from app.ml.frame_fit import (
+    FramingTooCloseError,
+    compute_source_fit_from_bbox,
+    describe_body_from_person,
+    ensure_base_frame_for_fit,
+    needs_base_frame,
+)
 from app.models import CreditLedger, Job, Template, User
 from app.providers.deepstrip import (
     DeepStripProtocol,
@@ -116,6 +123,7 @@ def _to_job_item(job: Job, storage: StorageProtocol) -> JobItem:
         current_step=job.current_step,
         source_faces=job.source_faces,
         person_id=job.person_id,
+        source_fit=job.source_fit,  # type: ignore[arg-type]
         estimated_age=job.estimated_age,
         face_distance=job.face_distance,
         consent_at=job.consent_at,
@@ -168,6 +176,7 @@ async def _hold_credits_for_job(
     dependencies=[Depends(require_csrf)],
 )
 async def create_job(
+    request: Request,
     payload: JobCreateRequest,
     current_user: User = Depends(get_current_user),
     settings: Settings = Depends(get_app_settings),
@@ -477,10 +486,55 @@ async def create_job(
                     content=response_model.model_dump(mode="json"),
                 )
 
-            # Single adult person detected: pre-populate person_id and gender.
+            # Single adult person detected: pre-populate person_id, body_desc and source_fit.
             chosen = persons[0]
             job.person_id = str(chosen["id"])
-            job.body_desc = str(chosen.get("gender") or "") or None
+            if any(
+                chosen.get(k)
+                for k in ("build", "porte", "body_type", "skin_tone", "tom_de_pele", "hair", "cabelo")
+            ):
+                job.body_desc = describe_body_from_person(chosen)
+            else:
+                job.body_desc = str(chosen.get("gender") or "") or None
+            bbox = chosen.get("bbox")
+            if isinstance(bbox, (list, tuple)) and len(bbox) >= 4:
+                img_h = int((payload.params or {}).get("image_height") or 0)
+                if img_h <= 0:
+                    try:
+                        import io as _io
+                        from PIL import Image as _Image
+
+                        raw_src = await storage.get_object(key=payload.source_key)
+                        with _Image.open(_io.BytesIO(raw_src)) as _im:
+                            img_h = int(_im.height)
+                    except Exception:
+                        img_h = 1000
+                job.source_fit = compute_source_fit_from_bbox(bbox, img_h or 1000)
+
+            if (
+                selected_template is not None
+                and job.source_fit
+                and needs_base_frame(job.source_fit, selected_template.frame_fit)
+                and getattr(request.app.state, "base_frame_builder", None) is not None
+                and getattr(request.app.state, "frame_checker", None) is not None
+            ):
+                raw_src = await storage.get_object(key=payload.source_key)
+                try:
+                    await ensure_base_frame_for_fit(
+                        source_bytes=raw_src,
+                        source_fit=job.source_fit,
+                        template_frame_fit=selected_template.frame_fit,
+                        body_desc=job.body_desc or "",
+                        base_frame_builder=request.app.state.base_frame_builder,
+                        checklist_fn=request.app.state.frame_checker,
+                        max_attempts=2,
+                    )
+                except FramingTooCloseError as exc:
+                    raise HTTPException(
+                        status_code=HTTP_422_STATUS,
+                        detail=exc.message,
+                    ) from exc
+
             db.add(job)
             await db.flush()
             await _hold_credits_for_job(
@@ -768,6 +822,7 @@ async def reanimate_job_frame(
         "raw_prompt": payload.raw_prompt,
         "recreate_scene": payload.recreate_scene,
         "identity_strength": payload.identity_strength,
+        "force_rebuild_base_frame": payload.rebuild_base_frame,
     }
     if payload.negative_prompt and payload.negative_prompt.strip():
         reanimate_params["negative_prompt"] = payload.negative_prompt.strip()
@@ -776,13 +831,18 @@ async def reanimate_job_frame(
 
     new_job = Job(
         user_id=current_user.id,
-        mode="manual" if custom_prompt else parent.mode,
-        template_id=None if custom_prompt else parent.template_id,
+        mode="manual" if (custom_prompt and not payload.rebuild_base_frame) else parent.mode,
+        template_id=(
+            parent.template_id
+            if payload.rebuild_base_frame
+            else (None if custom_prompt else parent.template_id)
+        ),
         user_prompt=custom_prompt or parent.user_prompt,
         source_key=parent.source_key,
         source_faces=parent.source_faces,
         person_id=parent.person_id,
         body_desc=parent.body_desc,
+        source_fit=parent.source_fit,
         estimated_age=parent.estimated_age,
         consent_at=parent.consent_at or now,
         retention_at=default_job_retention_at(now),
@@ -802,10 +862,15 @@ async def reanimate_job_frame(
     await db.commit()
     await db.refresh(new_job)
 
+    target_queue = queue_for_user_plan(
+        getattr(current_user, "plan", "free"),
+        getattr(current_user, "role", "user"),
+    )
     await arq_pool.enqueue_job(
         "process_job",
         str(new_job.id),
         _job_id=f"job:{new_job.id}",
+        _queue_name=target_queue,
     )
 
     try:

@@ -86,6 +86,7 @@ class TemplateItem(BaseModel):
     slug: str
     name_pt: str
     category: str = "geral"
+    frame_fit: Literal["full_body", "medium", "close"] = "medium"
     duration_s: int
     credit_cost: int
     tags: list[str] = Field(default_factory=list)
@@ -276,6 +277,7 @@ class JobReanimateRequest(BaseModel):
     scene_prompt: str | None = Field(default=None, max_length=2500)
     identity_strength: float = Field(default=0.75, ge=0.3, le=1.0)
     raw_prompt: bool = True
+    rebuild_base_frame: bool = False
 
 
 class JobItem(BaseModel):
@@ -289,6 +291,7 @@ class JobItem(BaseModel):
     current_step: str = "uploaded"
     source_faces: int = 1
     person_id: str | None = None
+    source_fit: Literal["full_body", "medium", "close"] | None = None
     estimated_age: float | None = None
     face_distance: float | None = None
     consent_at: datetime | None = None

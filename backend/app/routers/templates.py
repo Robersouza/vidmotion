@@ -66,6 +66,7 @@ def _to_template_item(
         slug=row.slug,
         name_pt=row.name_pt,
         category=row.category,
+        frame_fit=row.frame_fit or "medium",  # type: ignore[arg-type]
         duration_s=row.duration_s,
         credit_cost=row.credit_cost,
         tags=list(row.tags or []),

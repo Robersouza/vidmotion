@@ -148,7 +148,16 @@ async def seed_templates(session: AsyncSession) -> list[Template]:
     for seed in TEMPLATE_SEEDS:
         if seed["slug"] in existing_slugs:
             continue
-        tpl = Template(**seed, verified=True)
+        slug = str(seed["slug"])
+        if slug in {"doggy-pov", "standing-wall", "missionary-pov", "cowgirl"} or (
+            "corpo-inteiro" in slug or "de-quatro" in slug or "doggy" in slug
+        ):
+            default_fit = "full_body"
+        elif slug in {"seios-close", "finalizacao-rosto"}:
+            default_fit = "close"
+        else:
+            default_fit = "medium"
+        tpl = Template(**seed, frame_fit=seed.get("frame_fit", default_fit), verified=True)
         session.add(tpl)
         created.append(tpl)
 

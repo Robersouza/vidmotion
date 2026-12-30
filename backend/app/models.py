@@ -117,6 +117,10 @@ class Template(Base):
             "duration_s between 3 and 10",
             name="templates_duration_s_check",
         ),
+        CheckConstraint(
+            "frame_fit in ('full_body', 'medium', 'close')",
+            name="templates_frame_fit_check",
+        ),
         Index(
             "templates_public_idx",
             "category",
@@ -133,6 +137,12 @@ class Template(Base):
         nullable=False,
         default="geral",
         server_default=text("'geral'"),
+    )
+    frame_fit: Mapped[str] = mapped_column(
+        String(16),
+        nullable=False,
+        default="medium",
+        server_default=text("'medium'"),
     )
     prompt_base: Mapped[str] = mapped_column(
         Text,
@@ -304,6 +314,7 @@ class Job(Base):
     )
     person_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     body_desc: Mapped[str | None] = mapped_column(Text, nullable=True)
+    source_fit: Mapped[str | None] = mapped_column(String(16), nullable=True)
     estimated_age: Mapped[float | None] = mapped_column(Float, nullable=True)
     face_distance: Mapped[float | None] = mapped_column(Float, nullable=True)
     consent_at: Mapped[datetime | None] = mapped_column(
