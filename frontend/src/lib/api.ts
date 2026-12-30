@@ -99,6 +99,8 @@ export interface AdminPromptImportError {
 
 export interface AdminPromptImportResponse {
   created: number;
+  updated?: number;
+  conflicts?: string[];
   errors: AdminPromptImportError[];
 }
 
@@ -474,7 +476,8 @@ export const api = {
   },
 
   async importAdminPromptTemplates(
-    text: string
+    text: string,
+    overwrite = false
   ): Promise<AdminPromptImportResponse> {
     const csrfCookie =
       typeof document !== "undefined"
@@ -490,7 +493,7 @@ export const api = {
         "Content-Type": "application/json",
         ...(csrfCookie ? { "X-CSRF-Token": decodeURIComponent(csrfCookie) } : {}),
       },
-      body: JSON.stringify({ text }),
+      body: JSON.stringify({ text, overwrite }),
     });
     const data = (await resp.json()) as AdminPromptImportResponse & {
       detail?: unknown;
@@ -505,6 +508,8 @@ export const api = {
     }
     return {
       created: data.created ?? 0,
+      updated: data.updated ?? 0,
+      conflicts: Array.isArray(data.conflicts) ? data.conflicts : [],
       errors: Array.isArray(data.errors) ? data.errors : [],
     };
   },

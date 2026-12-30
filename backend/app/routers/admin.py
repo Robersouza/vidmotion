@@ -177,6 +177,7 @@ class AdminTemplatePatch(BaseModel):
 
 class AdminTemplateImportRequest(BaseModel):
     text: str
+    overwrite: bool = False
 
 
 def _raise_field_422(field: str, message: str) -> None:
@@ -335,41 +336,71 @@ async def import_admin_templates(
     items, errors = parse_bulk_templates(body.text)
 
     # Check DB slug collisions before persisting anything (atomic batch)
+    existing_by_slug: dict[str, Template] = {}
+    conflicts: list[str] = []
     if items:
         candidate_slugs = [it["slug"] for it in items]
-        existing_slugs = set(
+        existing_rows = list(
             (
                 await db.execute(
-                    select(Template.slug).where(Template.slug.in_(candidate_slugs))
+                    select(Template).where(Template.slug.in_(candidate_slugs))
                 )
             )
             .scalars()
             .all()
         )
-        for idx, it in enumerate(items, start=1):
-            if it["slug"] in existing_slugs:
-                errors.append(
-                    {
-                        "index": idx,
-                        "slug": it["slug"],
-                        "field": "slug",
-                        "message": f"slug '{it['slug']}' já existe no banco.",
-                    }
-                )
+        existing_by_slug = {r.slug: r for r in existing_rows}
+        if not body.overwrite:
+            for idx, it in enumerate(items, start=1):
+                if it["slug"] in existing_by_slug:
+                    conflicts.append(it["slug"])
+                    errors.append(
+                        {
+                            "index": idx,
+                            "slug": it["slug"],
+                            "field": "slug",
+                            "message": f"slug '{it['slug']}' já existe no banco.",
+                        }
+                    )
 
     if errors:
         return JSONResponse(
             status_code=HTTP_422_STATUS,
-            content={"created": 0, "errors": errors},
+            content={"created": 0, "updated": 0, "conflicts": conflicts, "errors": errors},
         )
 
+    created_count = 0
+    updated_count = 0
     for it in items:
-        db.add(_build_template_from_dict(it))
+        existing_tpl = existing_by_slug.get(it["slug"])
+        if existing_tpl is not None and body.overwrite:
+            pos, neg = compile_prompt(it, "")
+            existing_tpl.name_pt = str(it["name_pt"]).strip()
+            existing_tpl.category = (str(it.get("category") or "geral").strip() or "geral")
+            existing_tpl.tags = [str(t).strip() for t in (it.get("tags") or []) if str(t).strip()]
+            existing_tpl.block_1 = str(it["block_1"]).strip()
+            existing_tpl.block_2 = str(it["block_2"]).strip()
+            existing_tpl.block_3 = str(it["block_3"]).strip()
+            existing_tpl.block_4 = str(it["block_4"]).strip()
+            existing_tpl.block_5 = str(it["block_5"]).strip()
+            existing_tpl.negative = str(it.get("negative") or "").strip()
+            existing_tpl.negative_extra = str(it.get("negative_extra") or "").strip()
+            existing_tpl.prompt_base = pos
+            existing_tpl.negative_prompt = neg
+            existing_tpl.duration_s = int(it.get("duration_s", 5))
+            existing_tpl.credit_cost = int(it.get("credit_cost", 10))
+            existing_tpl.is_active = True
+            existing_tpl.verified = False
+            existing_tpl.verified_at = None
+            updated_count += 1
+        else:
+            db.add(_build_template_from_dict(it))
+            created_count += 1
     await db.commit()
 
     return JSONResponse(
         status_code=status.HTTP_201_CREATED,
-        content={"created": len(items), "errors": []},
+        content={"created": created_count, "updated": updated_count, "conflicts": [], "errors": []},
     )
 
 

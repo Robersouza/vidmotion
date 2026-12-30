@@ -97,6 +97,7 @@ export default function AdminPromptsPage() {
   const [bulkText, setBulkText] = useState("");
   const [importing, setImporting] = useState(false);
   const [importErrors, setImportErrors] = useState<AdminPromptImportError[]>([]);
+  const [pendingConflicts, setPendingConflicts] = useState<string[]>([]);
 
   const previewSlugs = useMemo(() => extractPreviewSlugs(bulkText), [bulkText]);
 
@@ -270,23 +271,37 @@ export default function AdminPromptsPage() {
     }
   }
 
-  async function handleBulkImport() {
+  async function handleBulkImport(overwrite = false) {
     setImporting(true);
     setFeedback(null);
     setImportErrors([]);
+    setPendingConflicts([]);
     try {
-      const res = await api.importAdminPromptTemplates(bulkText);
+      const res = await api.importAdminPromptTemplates(bulkText, overwrite);
+      const conflicts = res.conflicts ?? [];
       if (res.errors.length > 0) {
-        setImportErrors(res.errors);
-        setFeedback({
-          kind: "err",
-          msg: `Importação abortada: ${res.errors.length} erro(s) encontrado(s). Nenhum item foi gravado.`,
-        });
+        if (!overwrite && conflicts.length > 0 && conflicts.length === res.errors.length) {
+          setPendingConflicts(conflicts);
+          setFeedback({
+            kind: "err",
+            msg: `${conflicts.length} template(s) já existem no banco. Confirme abaixo se deseja substituir.`,
+          });
+        } else {
+          setImportErrors(res.errors);
+          setFeedback({
+            kind: "err",
+            msg: `Importação abortada: ${res.errors.length} erro(s) encontrado(s). Nenhum item foi gravado.`,
+          });
+        }
       } else {
         setBulkText("");
+        const updatedCount = res.updated ?? 0;
         setFeedback({
           kind: "ok",
-          msg: `${res.created} template(s) importado(s) com sucesso (todos pendentes de verificação).`,
+          msg:
+            updatedCount > 0
+              ? `${res.created} criado(s) e ${updatedCount} substituído(s) com sucesso (todos pendentes de verificação).`
+              : `${res.created} template(s) importado(s) com sucesso (todos pendentes de verificação).`,
         });
         await loadTemplates();
       }
@@ -409,6 +424,43 @@ export default function AdminPromptsPage() {
                 )}
               </div>
 
+              {pendingConflicts.length > 0 && (
+                <div className="rounded-xl border border-amber-500/50 bg-amber-500/10 p-4 space-y-3 text-xs">
+                  <div className="font-semibold text-amber-300">
+                    Os seguintes templates já existem no banco ({pendingConflicts.length}). Deseja substituir?
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {pendingConflicts.map((slug) => (
+                      <Badge key={slug} variant="outline" className="border-amber-500/50 text-amber-200">
+                        {slug}
+                      </Badge>
+                    ))}
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={importing}
+                      onClick={() => handleBulkImport(true)}
+                    >
+                      {importing ? "Substituindo..." : "Sim, substituir existentes"}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={importing}
+                      onClick={() => {
+                        setPendingConflicts([]);
+                        setFeedback(null);
+                      }}
+                    >
+                      Cancelar
+                    </Button>
+                  </div>
+                </div>
+              )}
+
               {importErrors.length > 0 && (
                 <div className="rounded-xl border border-destructive/50 bg-destructive/10 p-3 space-y-1 text-xs">
                   <div className="font-semibold text-destructive">
@@ -429,7 +481,7 @@ export default function AdminPromptsPage() {
                 <Button
                   type="button"
                   disabled={importing || previewSlugs.length === 0}
-                  onClick={handleBulkImport}
+                  onClick={() => handleBulkImport(false)}
                 >
                   <Upload className="mr-1.5 h-4 w-4" />
                   {importing

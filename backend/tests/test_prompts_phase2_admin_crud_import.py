@@ -238,7 +238,29 @@ negativo: negativo 4
     )
     assert r_ok.status_code == 201, r_ok.text
     body_ok = r_ok.json()
-    assert body_ok == {"created": 3, "errors": []}
+    assert body_ok["created"] == 3
+    assert body_ok["errors"] == []
+
+    # Re-importing existing slug without overwrite returns 422 with conflicts
+    r_conflict = await client.post(
+        "/v1/admin/templates/import",
+        headers=headers,
+        json={"text": valid_batch},
+    )
+    assert r_conflict.status_code == 422
+    assert set(r_conflict.json()["conflicts"]) == {"lote-item-1", "lote-item-2", "lote-item-3"}
+
+    # Re-importing with overwrite=True updates existing templates in-place
+    updated_batch = valid_batch.replace("Item Um", "Item Um Substituido")
+    r_overwrite = await client.post(
+        "/v1/admin/templates/import",
+        headers=headers,
+        json={"text": updated_batch, "overwrite": True},
+    )
+    assert r_overwrite.status_code == 201, r_overwrite.text
+    assert r_overwrite.json()["created"] == 0
+    assert r_overwrite.json()["updated"] == 3
+    assert r_overwrite.json()["errors"] == []
 
     async with app_env["session_factory"]() as db:
         rows = list(
@@ -253,5 +275,7 @@ negativo: negativo 4
             .all()
         )
     assert len(rows) == 3
+    by_slug = {r.slug: r for r in rows}
+    assert by_slug["lote-item-1"].name_pt == "Item Um Substituido"
     assert all(r.verified is False for r in rows)
     assert all(r.is_active is True for r in rows)
