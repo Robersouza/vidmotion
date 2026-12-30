@@ -547,10 +547,133 @@ class RunPodVideoProvider:
             )
         raise RetryableProviderError("RunPod video_swap completed without video_base64")
 
+    async def generate_video_batch(
+        self,
+        *,
+        image_url: str,
+        prompt: str,
+        negative_prompt: str,
+        duration: int,
+        resolution: str = "480p",
+        seeds: list[int],
+    ) -> list[tuple[int, VideoGenerationResult]]:
+        """Generate multiple seeds in a SINGLE RunPod request (1 cold start for the whole batch)."""
+        run_url = f"{self._api_base_url}/{self._endpoint_id}/run"
+        payload = {
+            "input": {
+                "image_url": image_url,
+                "prompt": prompt,
+                "negative_prompt": negative_prompt,
+                "duration": duration,
+                "resolution": resolution,
+                "seed": int(seeds[0]),
+                "seeds": [int(s) for s in seeds],
+            }
+        }
+        submit_resp = await self._request("POST", run_url, json_body=payload)
+        submit_data = _safe_json(submit_resp)
+        if submit_resp.status_code == 402:
+            raise ProviderOutOfCreditsError("RunPod insufficient balance")
+        if submit_resp.status_code == 429 or submit_resp.status_code >= 500:
+            raise RetryableProviderError(f"RunPod batch submit HTTP {submit_resp.status_code}")
+        if submit_resp.status_code not in (200, 201, 202):
+            raise RetryableProviderError(f"RunPod batch submit error ({submit_resp.status_code})")
 
-def create_video_provider(settings: Settings) -> VideoProviderProtocol | None:
-    """Instantiate the configured VIDEO_PROVIDER adapter (`fal` or `runpod`)."""
-    provider_name = (settings.video_provider or "fal").strip().lower()
+        job_id = str(submit_data.get("id") or "")
+        if not job_id:
+            raise RetryableProviderError("RunPod batch submit missing id")
+
+        status_url = f"{self._api_base_url}/{self._endpoint_id}/status/{job_id}"
+        deadline = time.monotonic() + self._poll_timeout
+        output: dict[str, Any] = {}
+        delay_ms = 0
+        exec_ms = 0
+        while True:
+            st_resp = await self._request("GET", status_url)
+            st_data = _safe_json(st_resp)
+            if st_resp.status_code == 429 or st_resp.status_code >= 500:
+                raise RetryableProviderError(f"RunPod batch status HTTP {st_resp.status_code}")
+            if st_resp.status_code != 200:
+                raise RetryableProviderError(f"RunPod batch status error ({st_resp.status_code})")
+
+            st = str(st_data.get("status") or "").upper()
+            if st == "COMPLETED":
+                raw_out = st_data.get("output")
+                output = raw_out if isinstance(raw_out, dict) else {}
+                delay_ms = int(st_data.get("delayTime") or 0)
+                exec_ms = int(st_data.get("executionTime") or 0)
+                break
+            if st in {"FAILED", "CANCELLED", "TIMED_OUT"}:
+                raise RetryableProviderError(f"RunPod batch {st}: {st_data.get('error') or ''}")
+            if time.monotonic() >= deadline:
+                raise RetryableProviderError("RunPod batch timed out")
+            await self._sleep(self._poll_interval)
+
+        raw_videos = output.get("videos")
+        results: list[tuple[int, VideoGenerationResult]] = []
+        if isinstance(raw_videos, list) and raw_videos:
+            per_gpu_ms = exec_ms // max(1, len(raw_videos))
+            for idx, item in enumerate(raw_videos):
+                if not isinstance(item, dict) or not item.get("video_base64"):
+                    continue
+                s_val = int(item.get("seed") or seeds[min(idx, len(seeds) - 1)])
+                results.append(
+                    (
+                        s_val,
+                        VideoGenerationResult(
+                            provider_id=f"{job_id}:{idx}",
+                            video_url="runpod://inline",
+                            video_bytes=base64.b64decode(str(item["video_base64"])),
+                            content_type="video/mp4",
+                            cold_start_ms=delay_ms if idx == 0 else 0,
+                            gpu_ms=per_gpu_ms,
+                        ),
+                    )
+                )
+        if not results:
+            raise RetryableProviderError("RunPod batch completed without videos")
+        return results
+
+
+class FallbackVideoProvider:
+    """Wraps a primary VideoProvider and automatically switches to fallback after 2 primary failures."""
+
+    def __init__(
+        self,
+        *,
+        primary: VideoProviderProtocol,
+        fallback: VideoProviderProtocol,
+        max_primary_failures: int = 2,
+    ) -> None:
+        self._primary = primary
+        self._fallback = fallback
+        self._max_primary_failures = max(1, int(max_primary_failures))
+        self.primary_failures = 0
+        self.fallback_used_count = 0
+
+    async def generate_video(self, **kwargs: Any) -> VideoGenerationResult:
+        if self.primary_failures < self._max_primary_failures:
+            try:
+                res = await self._primary.generate_video(**kwargs)
+                self.primary_failures = 0
+                return res
+            except (RetryableProviderError, ProviderOutOfCreditsError):
+                self.primary_failures += 1
+                if self.primary_failures < self._max_primary_failures:
+                    raise
+                logger.warning(
+                    "Primary video provider failed %d times; failing over to fallback",
+                    self.primary_failures,
+                )
+
+        self.fallback_used_count += 1
+        return await self._fallback.generate_video(**kwargs)
+
+
+def _instantiate_single_provider(name: str, settings: Settings) -> VideoProviderProtocol | None:
+    provider_name = (name or "").strip().lower()
+    if not provider_name:
+        return None
     if provider_name == "fal":
         if not settings.fal_key:
             return None
@@ -563,3 +686,18 @@ def create_video_provider(settings: Settings) -> VideoProviderProtocol | None:
             endpoint_id=settings.runpod_endpoint_id,
         )
     raise ValueError(f"Unsupported VIDEO_PROVIDER: {provider_name!r}")
+
+
+def create_video_provider(settings: Settings) -> VideoProviderProtocol | None:
+    """Instantiate configured VIDEO_PROVIDER, wrapping VIDEO_PROVIDER_FALLBACK after 2 failures."""
+    primary = _instantiate_single_provider(settings.video_provider or "fal", settings)
+    if primary is None:
+        return None
+    fallback = _instantiate_single_provider(settings.video_provider_fallback, settings)
+    if fallback is not None:
+        return FallbackVideoProvider(
+            primary=primary,
+            fallback=fallback,
+            max_primary_failures=2,
+        )
+    return primary

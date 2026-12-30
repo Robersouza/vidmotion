@@ -73,12 +73,16 @@ class Settings(BaseSettings):
     runpod_endpoint_id: str = ""
     edit_provider: str = "runpod"
     video_provider: str = "fal"
+    video_provider_fallback: str = ""
     age_gate_enabled: bool = True
     age_gate_timeout_seconds: float = Field(default=30.0, ge=1.0, le=120.0)
     frame_approval_required: bool = False
     qc_enabled: bool = False
     seed_count: int = Field(default=1, ge=1, le=2)
     interpolate: bool = False
+    keep_warm_window: str = "09:00-23:00"
+    keep_warm_tz: str = "America/Sao_Paulo"
+    max_concurrent_gpu: int = Field(default=2, ge=1, le=16)
 
     # Payments (Fase B — Mercado Pago) & SMTP receipts
     mercadopago_access_token: str = ""
@@ -119,6 +123,9 @@ class Settings(BaseSettings):
         "runpod_endpoint_id",
         "edit_provider",
         "video_provider",
+        "video_provider_fallback",
+        "keep_warm_window",
+        "keep_warm_tz",
         "mercadopago_access_token",
         "mercadopago_webhook_secret",
         "mercadopago_base_url",

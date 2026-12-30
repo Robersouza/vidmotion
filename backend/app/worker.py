@@ -23,6 +23,7 @@ from app.redis_client import (
 from app.retention import purge_expired_media
 from app.sentry_config import init_sentry
 from app.services.metrics import check_failure_rate_and_alert
+from app.services.scaling import sync_runpod_keep_warm
 from app.storage import S3StorageService
 
 logger = logging.getLogger(__name__)
@@ -129,6 +130,19 @@ async def worker_check_failure_alert(ctx: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+async def worker_sync_keep_warm(ctx: dict[str, Any]) -> dict[str, Any]:
+    """Hourly cron syncing RunPod workersMin=1 inside KEEP_WARM_WINDOW (9h-23h) and 0 outside."""
+    settings = ctx.get("settings")
+    if settings is None or not settings.runpod_api_key or not settings.runpod_endpoint_id:
+        return {"updated": False, "workers_min": 0}
+    return await sync_runpod_keep_warm(
+        api_key=settings.runpod_api_key,
+        endpoint_id=settings.runpod_endpoint_id,
+        window=settings.keep_warm_window,
+        tz_name=settings.keep_warm_tz,
+    )
+
+
 async def process_job(ctx: dict[str, Any], job_id: str) -> dict[str, Any]:
     """Process a queued job through M2a pipeline (`edit_frame`).
 
@@ -194,6 +208,7 @@ class WorkerSettings:
             minute={0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55},
             unique=True,
         ),
+        cron(worker_sync_keep_warm, minute=0, unique=True),
     ]
     on_startup = startup
     on_shutdown = shutdown

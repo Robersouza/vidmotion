@@ -53,6 +53,7 @@ from app.redis_client import (
     publish_job_event,
 )
 from app.retention import default_job_retention_at
+from app.services.scaling import queue_for_user_plan
 from app.schemas import (
     DetectedPerson,
     JobCreateRequest,
@@ -510,10 +511,15 @@ async def create_job(
         await db.commit()
         await db.refresh(job)
 
+    target_queue = queue_for_user_plan(
+        getattr(current_user, "plan", "free"),
+        getattr(current_user, "role", "user"),
+    )
     await arq_pool.enqueue_job(
         "process_job",
         str(job.id),
         _job_id=f"job:{job.id}",
+        _queue_name=target_queue,
     )
 
     try:

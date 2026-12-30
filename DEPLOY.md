@@ -67,3 +67,14 @@ export S3_SECRET_ACCESS_KEY="<app_key>"
 ```
 
 Ao final, `scripts/restore.sh` imprime a contagem de linhas de todas as tabelas do schema `public` para validação direta contra o banco de origem.
+
+---
+
+## 4. Escala e Redução de Custo no RunPod (Fase M)
+
+- **Volume Persistente (Cache de Modelos):** anexe um **RunPod Network Volume** (80 GB) em `/runpod-volume` no endpoint Serverless (`HF_HOME=/runpod-volume/hf-cache`). Elimina o re-download de ~30 GB a cada cold start.
+- **Keep-Warm Window (`KEEP_WARM_WINDOW=09:00-23:00`):** o cron horário `worker_sync_keep_warm` ajusta `workersMin=1` entre 09h e 23h (`KEEP_WARM_TZ=America/Sao_Paulo`) e `workersMin=0` na madrugada.
+- **Batch de Seeds num Único Cold Start:** `RunPodVideoProvider.generate_video_batch` envia `seeds: [s1, s2]` em 1 requisição para evitar cold start duplicado em multi-seed.
+- **Fila Prioritária por Plano:** usuários em plano alto (`pro`/`high`/`enterprise`) ou `admin` são enfileirados em `arq:queue:high`; plano padrão usa `arq:queue`.
+- **Fallback Automático de `VIDEO_PROVIDER`:** configurar `VIDEO_PROVIDER=runpod` e `VIDEO_PROVIDER_FALLBACK=fal` aciona o fallback automaticamente após 2 falhas consecutivas do provedor primário.
+

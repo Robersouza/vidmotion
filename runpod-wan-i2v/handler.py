@@ -235,38 +235,49 @@ def handler(event: dict[str, Any]) -> dict[str, Any]:
     raw_frames = max(17, min(161, duration * fps + 1))
     num_frames = ((raw_frames - 1) // 4) * 4 + 1
 
-    generator = torch.Generator(device="cuda")
-    if seed is not None:
-        generator = generator.manual_seed(int(seed))
+    raw_seeds = job_input.get("seeds")
+    if isinstance(raw_seeds, list) and len(raw_seeds) > 0:
+        seeds_list = [int(s) for s in raw_seeds[:4]]
+    else:
+        seeds_list = [int(seed)] if seed is not None else [None]
 
     pipe = _get_wan_pipeline()
-    output = pipe(
-        image=image,
-        prompt=prompt,
-        negative_prompt=negative_prompt or None,
-        height=target_h,
-        width=target_w,
-        num_frames=num_frames,
-        guidance_scale=5.0,
-        num_inference_steps=30,
-        generator=generator,
-    )
-    frames = output.frames[0]
+    videos_out: list[dict[str, Any]] = []
+    for cur_seed in seeds_list:
+        generator = torch.Generator(device="cuda")
+        if cur_seed is not None:
+            generator = generator.manual_seed(int(cur_seed))
 
-    with tempfile.TemporaryDirectory(prefix="wan_out_") as tmpdir:
-        mp4_path = os.path.join(tmpdir, "output.mp4")
-        export_to_video(frames, mp4_path, fps=fps)
-        with open(mp4_path, "rb") as f:
-            video_b64 = base64.b64encode(f.read()).decode("ascii")
+        output = pipe(
+            image=image,
+            prompt=prompt,
+            negative_prompt=negative_prompt or None,
+            height=target_h,
+            width=target_w,
+            num_frames=num_frames,
+            guidance_scale=5.0,
+            num_inference_steps=30,
+            generator=generator,
+        )
+        frames = output.frames[0]
+
+        with tempfile.TemporaryDirectory(prefix="wan_out_") as tmpdir:
+            mp4_path = os.path.join(tmpdir, "output.mp4")
+            export_to_video(frames, mp4_path, fps=fps)
+            with open(mp4_path, "rb") as f:
+                v_b64 = base64.b64encode(f.read()).decode("ascii")
+        videos_out.append({"seed": cur_seed, "video_base64": v_b64})
 
     result: dict[str, Any] = {
-        "video_base64": video_b64,
+        "video_base64": videos_out[0]["video_base64"],
         "width": target_w,
         "height": target_h,
         "num_frames": num_frames,
         "fps": fps,
         "recreated_scene": recreate_scene,
     }
+    if len(videos_out) > 1:
+        result["videos"] = videos_out
     if scene_frame_b64:
         result["scene_frame_base64"] = scene_frame_b64
     return result
