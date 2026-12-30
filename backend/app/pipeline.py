@@ -47,7 +47,7 @@ from app.storage import StorageProtocol
 logger = logging.getLogger(__name__)
 
 PIPELINE_STEPS: tuple[str, ...] = ("edit_frame", "animated")
-TERMINAL_JOB_STATUSES = frozenset({"ready", "failed", "needs_review"})
+TERMINAL_JOB_STATUSES = frozenset({"ready", "failed", "needs_review", "expired", "cancelled"})
 RETRY_BACKOFF_SECONDS: tuple[int, ...] = (5, 20, 60)
 MAX_RETRIES_BY_STEP: dict[str, int] = {
     "edit_frame": 2,
@@ -1501,6 +1501,14 @@ async def advance(
                 "current_step": job.current_step,
             }
 
+        if job.status == "awaiting_frame_approval":
+            return {
+                "job_id": str(job.id),
+                "status": job.status,
+                "current_step": job.current_step,
+                "result_frame_key": job.result_frame_key,
+            }
+
         # RunPod GPU Face Swap / Head Swap in Video (0 DeepStrip credits)
         if (
             job.mode in {"face_swap_video", "head_swap_video"}
@@ -1546,6 +1554,27 @@ async def advance(
                 return stop_result
 
         steps_map = dict(job.steps or {})
+        require_approval = bool((job.params or {}).get("require_frame_approval", False))
+        approval_done = (steps_map.get("frame_approval") or {}).get("status") == "approved"
+        if require_approval and not approval_done:
+            job.status = "awaiting_frame_approval"
+            job.current_step = "edit_frame"
+            steps_map["frame_approval"] = {"status": "waiting"}
+            job.steps = steps_map
+            await db.commit()
+            await _emit_job_event(
+                redis,
+                job,
+                progress=50,
+                stage_label="Frame pronto! Aprove para gerar o vídeo ou peça outro grátis.",
+            )
+            return {
+                "job_id": str(job.id),
+                "status": "awaiting_frame_approval",
+                "current_step": job.current_step,
+                "result_frame_key": job.result_frame_key,
+            }
+
         if video_provider is None:
             return {
                 "job_id": str(job.id),

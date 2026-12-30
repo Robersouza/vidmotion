@@ -166,7 +166,7 @@ class Job(Base):
             name="jobs_mode_check",
         ),
         CheckConstraint(
-            "status in ('queued','running','needs_person_choice','needs_review','ready','failed','expired')",
+            "status in ('queued','running','needs_person_choice','awaiting_frame_approval','needs_review','ready','failed','expired','cancelled')",
             name="jobs_status_check",
         ),
         Index("jobs_user_created_idx", "user_id", desc("created_at")),
@@ -217,6 +217,12 @@ class Job(Base):
         nullable=True,
     )
     credits_held: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+        server_default=text("0"),
+    )
+    frame_reject_count: Mapped[int] = mapped_column(
         Integer,
         nullable=False,
         default=0,

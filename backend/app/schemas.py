@@ -11,10 +11,12 @@ JobStatus = Literal[
     "queued",
     "running",
     "needs_person_choice",
+    "awaiting_frame_approval",
     "needs_review",
     "ready",
     "failed",
     "expired",
+    "cancelled",
 ]
 JobMode = Literal[
     "template",
@@ -285,6 +287,7 @@ class JobItem(BaseModel):
     estimated_age: float | None = None
     consent_at: datetime | None = None
     credits_held: int = 0
+    frame_reject_count: int = 0
     video_seed: int | None = None
     compiled_prompt: str | None = None
     params: dict[str, Any] = Field(default_factory=dict)

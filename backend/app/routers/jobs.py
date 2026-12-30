@@ -70,7 +70,8 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/v1", tags=["jobs"])
 HTTP_422_STATUS = getattr(status, "HTTP_422_UNPROCESSABLE_CONTENT", 422)
 
-TERMINAL_EVENT_STATUSES = frozenset({"ready", "failed", "deleted"})
+TERMINAL_EVENT_STATUSES = frozenset({"ready", "failed", "deleted", "expired", "cancelled"})
+MAX_FREE_FRAME_REJECTS = 2
 
 
 def _encode_cursor(created_at: datetime, job_id: UUID) -> str:
@@ -117,6 +118,7 @@ def _to_job_item(job: Job, storage: StorageProtocol) -> JobItem:
         estimated_age=job.estimated_age,
         consent_at=job.consent_at,
         credits_held=job.credits_held,
+        frame_reject_count=int(getattr(job, "frame_reject_count", 0) or 0),
         video_seed=job.video_seed,
         compiled_prompt=job.compiled_prompt,
         params=dict(job.params or {}),
@@ -248,6 +250,13 @@ async def create_job(
     recreate_scene_direct = (
         payload.mode == "manual" and bool(params.get("recreate_scene", False))
     )
+    require_frame_approval = (
+        bool(settings.frame_approval_required)
+        or bool(params.get("require_frame_approval", False))
+    ) and payload.mode in {"template", "manual"} and not recreate_scene_direct
+    if require_frame_approval:
+        params["require_frame_approval"] = True
+    enqueue_credit_cost = 0 if require_frame_approval else credit_cost
     now = datetime.now(timezone.utc)
     job = Job(
         user_id=current_user.id,
@@ -472,7 +481,7 @@ async def create_job(
             db.add(job)
             await db.flush()
             await _hold_credits_for_job(
-                db, user=current_user, job=job, credit_cost=credit_cost
+                db, user=current_user, job=job, credit_cost=enqueue_credit_cost
             )
             await db.commit()
             await db.refresh(job)
@@ -486,7 +495,7 @@ async def create_job(
             db.add(job)
             await db.flush()
             await _hold_credits_for_job(
-                db, user=current_user, job=job, credit_cost=credit_cost
+                db, user=current_user, job=job, credit_cost=enqueue_credit_cost
             )
             await db.commit()
             await db.refresh(job)
@@ -494,7 +503,7 @@ async def create_job(
         db.add(job)
         await db.flush()
         await _hold_credits_for_job(
-            db, user=current_user, job=job, credit_cost=credit_cost
+            db, user=current_user, job=job, credit_cost=enqueue_credit_cost
         )
         await db.commit()
         await db.refresh(job)
@@ -808,6 +817,205 @@ async def reanimate_job_frame(
         pass
 
     return JobCreateResponse(job_id=new_job.id, status="queued")
+
+
+@router.post(
+    "/jobs/{job_id}/approve",
+    response_model=JobCreateResponse,
+    dependencies=[Depends(require_csrf)],
+)
+async def approve_job_frame(
+    job_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db_session),
+    redis: Redis = Depends(get_redis),
+    arq_pool: Any = Depends(get_arq_pool),
+) -> JobCreateResponse:
+    """Approve generated preview frame, debit credits ONCE, and enqueue `animated`."""
+    result = await db.execute(
+        select(Job).where(Job.id == job_id, Job.user_id == current_user.id)
+    )
+    job = result.scalar_one_or_none()
+    if job is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found.")
+    if job.status != "awaiting_frame_approval":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Job não está aguardando aprovação de frame.",
+        )
+
+    credit_cost = 0
+    if job.template_id is not None:
+        tpl = (
+            await db.execute(select(Template).where(Template.id == job.template_id))
+        ).scalar_one_or_none()
+        if tpl is not None:
+            credit_cost = int(tpl.credit_cost)
+
+    await _hold_credits_for_job(db, user=current_user, job=job, credit_cost=credit_cost)
+
+    steps = dict(job.steps or {})
+    steps["frame_approval"] = {
+        "status": "approved",
+        "approved_at": datetime.now(timezone.utc).isoformat(),
+    }
+    job.steps = steps
+    job.status = "queued"
+    await db.commit()
+    await db.refresh(job)
+
+    await arq_pool.enqueue_job(
+        "process_job",
+        str(job.id),
+        _job_id=f"job:{job.id}:approve",
+    )
+
+    try:
+        await publish_job_event(
+            redis,
+            job_id=str(job.id),
+            payload={
+                "job_id": str(job.id),
+                "status": job.status,
+                "current_step": job.current_step,
+                "progress": 55,
+                "stage_label": "Frame aprovado! Animando vídeo...",
+                "error_code": None,
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            },
+        )
+    except Exception:
+        pass
+
+    return JobCreateResponse(job_id=job.id, status="queued")
+
+
+@router.post(
+    "/jobs/{job_id}/reject",
+    response_model=JobCreateResponse,
+    dependencies=[Depends(require_csrf)],
+)
+async def reject_job_frame(
+    job_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db_session),
+    redis: Redis = Depends(get_redis),
+    arq_pool: Any = Depends(get_arq_pool),
+) -> JobCreateResponse:
+    """Reject preview frame and regenerate free up to 2x (no credit debit)."""
+    result = await db.execute(
+        select(Job).where(Job.id == job_id, Job.user_id == current_user.id)
+    )
+    job = result.scalar_one_or_none()
+    if job is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found.")
+    if job.status != "awaiting_frame_approval":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Job não está aguardando aprovação de frame.",
+        )
+
+    if int(job.frame_reject_count or 0) >= MAX_FREE_FRAME_REJECTS:
+        raise HTTPException(
+            status_code=HTTP_422_STATUS,
+            detail="Limite de 2 regenerações gratuitas atingido. Aprove o frame atual ou cancele o job.",
+        )
+
+    job.frame_reject_count = int(job.frame_reject_count or 0) + 1
+    steps = dict(job.steps or {})
+    steps["edit_frame"] = {"status": "pending", "retry_reject": job.frame_reject_count}
+    steps["frame_approval"] = {"status": "rejected", "count": job.frame_reject_count}
+    job.steps = steps
+    job.current_step = "uploaded"
+    job.status = "queued"
+    await db.commit()
+    await db.refresh(job)
+
+    await arq_pool.enqueue_job(
+        "process_job",
+        str(job.id),
+        _job_id=f"job:{job.id}:reject:{job.frame_reject_count}",
+    )
+
+    try:
+        await publish_job_event(
+            redis,
+            job_id=str(job.id),
+            payload={
+                "job_id": str(job.id),
+                "status": job.status,
+                "current_step": job.current_step,
+                "progress": 20,
+                "stage_label": f"Gerando novo frame grátis ({job.frame_reject_count}/{MAX_FREE_FRAME_REJECTS})...",
+                "error_code": None,
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            },
+        )
+    except Exception:
+        pass
+
+    return JobCreateResponse(job_id=job.id, status="queued")
+
+
+@router.post(
+    "/jobs/{job_id}/cancel",
+    response_model=JobCreateResponse,
+    dependencies=[Depends(require_csrf)],
+)
+async def cancel_job(
+    job_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db_session),
+    redis: Redis = Depends(get_redis),
+) -> JobCreateResponse:
+    """Cancel a pending/awaiting_frame_approval job without debiting credits."""
+    result = await db.execute(
+        select(Job).where(Job.id == job_id, Job.user_id == current_user.id)
+    )
+    job = result.scalar_one_or_none()
+    if job is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found.")
+    if job.status not in {"awaiting_frame_approval", "queued", "needs_person_choice"}:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Job não pode ser cancelado neste estado.",
+        )
+
+    if job.credits_held > 0:
+        refund = job.credits_held
+        current_user.credits += refund
+        job.credits_held = 0
+        db.add(
+            CreditLedger(
+                user_id=current_user.id,
+                job_id=job.id,
+                delta=refund,
+                reason="refund:user_cancelled",
+            )
+        )
+
+    job.status = "cancelled"
+    job.finished_at = datetime.now(timezone.utc)
+    await db.commit()
+    await db.refresh(job)
+
+    try:
+        await publish_job_event(
+            redis,
+            job_id=str(job.id),
+            payload={
+                "job_id": str(job.id),
+                "status": "cancelled",
+                "current_step": job.current_step,
+                "error_code": None,
+                "finished_at": job.finished_at.isoformat() if job.finished_at else None,
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            },
+        )
+    except Exception:
+        pass
+
+    return JobCreateResponse(job_id=job.id, status="cancelled")
 
 
 @router.get("/jobs", response_model=JobListResponse)

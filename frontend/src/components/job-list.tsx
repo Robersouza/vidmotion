@@ -61,9 +61,12 @@ const STATUS_META: Record<
   queued: { label: "queued", variant: "queued" },
   running: { label: "running", variant: "running" },
   needs_person_choice: { label: "needs_person_choice", variant: "review" },
+  awaiting_frame_approval: { label: "aguardando aprovação", variant: "review" },
   needs_review: { label: "needs_review", variant: "review" },
   ready: { label: "ready", variant: "ready" },
   failed: { label: "failed", variant: "destructive" },
+  expired: { label: "expired", variant: "destructive" },
+  cancelled: { label: "cancelled", variant: "destructive" },
 };
 
 export function JobList({
@@ -75,6 +78,7 @@ export function JobList({
   onStatusUpdate,
 }: JobListProps) {
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [approvalActionId, setApprovalActionId] = useState<string | null>(null);
   const [regeneratingId, setRegeneratingId] = useState<string | null>(null);
   const [reanimating, setReanimating] = useState(false);
   const [reanimatePrompt, setReanimatePrompt] = useState("");
@@ -212,6 +216,36 @@ export function JobList({
       );
     } finally {
       setReanimating(false);
+    }
+  }
+
+  async function handleFrameApprovalAction(
+    jobId: string,
+    action: "approve" | "reject" | "cancel"
+  ) {
+    setError(null);
+    setApprovalActionId(`${jobId}:${action}`);
+    try {
+      if (action === "approve") {
+        await api.approveJob(jobId);
+      } else if (action === "reject") {
+        await api.rejectJob(jobId);
+      } else {
+        await api.cancelJob(jobId);
+      }
+      if (selectedJob?.id === jobId) {
+        const fresh = await api.getJob(jobId);
+        setSelectedJob(fresh);
+      }
+      await onRefresh();
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? err.detail
+          : "Não foi possível processar a ação no frame."
+      );
+    } finally {
+      setApprovalActionId(null);
     }
   }
 
@@ -410,13 +444,60 @@ export function JobList({
               );
             })()}
             {selectedJob.result_frame_url && !selectedJob.result_video_url && (
-              <div className="mt-3">
+              <div className="mt-3 space-y-3">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
                   src={selectedJob.result_frame_url}
                   alt="Frame gerado"
                   className="max-h-96 rounded-md border border-border object-contain"
                 />
+                {selectedJob.status === "awaiting_frame_approval" && (
+                  <div className="flex flex-wrap items-center gap-2 rounded-xl border border-primary/40 bg-secondary/70 p-3">
+                    <span className="w-full text-xs font-semibold text-foreground">
+                      Preview do frame pronto (nenhum crédito debitado ainda):
+                    </span>
+                    <button
+                      type="button"
+                      disabled={approvalActionId !== null}
+                      onClick={() =>
+                        void handleFrameApprovalAction(selectedJob.id, "approve")
+                      }
+                      className="btn-neon-cta inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs disabled:opacity-50"
+                    >
+                      {approvalActionId === `${selectedJob.id}:approve` && (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      )}
+                      Aprovar e gerar vídeo
+                    </button>
+                    {(selectedJob.frame_reject_count ?? 0) < 2 && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={approvalActionId !== null}
+                        onClick={() =>
+                          void handleFrameApprovalAction(selectedJob.id, "reject")
+                        }
+                      >
+                        {approvalActionId === `${selectedJob.id}:reject` && (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        )}
+                        Gerar outro ({2 - (selectedJob.frame_reject_count ?? 0)} grátis)
+                      </Button>
+                    )}
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      disabled={approvalActionId !== null}
+                      onClick={() =>
+                        void handleFrameApprovalAction(selectedJob.id, "cancel")
+                      }
+                    >
+                      Cancelar (sem débito)
+                    </Button>
+                  </div>
+                )}
               </div>
             )}
             {selectedJob.result_video_url && (

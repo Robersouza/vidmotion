@@ -2,9 +2,12 @@ export type JobStatus =
   | "queued"
   | "running"
   | "needs_person_choice"
+  | "awaiting_frame_approval"
   | "needs_review"
   | "ready"
-  | "failed";
+  | "failed"
+  | "expired"
+  | "cancelled";
 
 export type JobMode =
   | "template"
@@ -151,6 +154,7 @@ export interface JobItem {
   estimated_age: number | null;
   consent_at: string | null;
   credits_held: number;
+  frame_reject_count?: number;
   video_seed: number | null;
   compiled_prompt: string | null;
   params: Record<string, unknown>;
@@ -527,6 +531,27 @@ export const api = {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(input),
+      requireCsrf: true,
+    });
+  },
+
+  approveJob(jobId: string): Promise<JobCreateResponse> {
+    return apiRequest<JobCreateResponse>(`/v1/jobs/${jobId}/approve`, {
+      method: "POST",
+      requireCsrf: true,
+    });
+  },
+
+  rejectJob(jobId: string): Promise<JobCreateResponse> {
+    return apiRequest<JobCreateResponse>(`/v1/jobs/${jobId}/reject`, {
+      method: "POST",
+      requireCsrf: true,
+    });
+  },
+
+  cancelJob(jobId: string): Promise<JobCreateResponse> {
+    return apiRequest<JobCreateResponse>(`/v1/jobs/${jobId}/cancel`, {
+      method: "POST",
       requireCsrf: true,
     });
   },
