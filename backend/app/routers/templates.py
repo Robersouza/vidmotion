@@ -262,45 +262,6 @@ async def upload_admin_template_media(
     )
 
 
-@router.post(
-    "/admin/templates",
-    response_model=TemplateItem,
-    status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(require_csrf)],
-)
-async def create_admin_template(
-    payload: TemplateAdminCreate,
-    current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db_session),
-    storage: StorageProtocol = Depends(get_storage),
-) -> TemplateItem:
-    _require_admin(current_user)
-    tpl = Template(
-        slug=payload.slug.strip().lower(),
-        name_pt=payload.name_pt.strip(),
-        prompt_base=payload.prompt_base.strip(),
-        negative_prompt=(payload.negative_prompt or "").strip() or DEFAULT_NEGATIVE_PROMPT,
-        duration_s=payload.duration_s,
-        credit_cost=payload.credit_cost,
-        tags=[t.strip().lower() for t in payload.tags if t.strip()],
-        badge=(payload.badge or "").strip().lower() or None,
-        preview_key=payload.preview_key or None,
-        reference_video_key=payload.reference_video_key or None,
-        is_active=payload.is_active,
-    )
-    db.add(tpl)
-    try:
-        await db.commit()
-    except IntegrityError as exc:
-        await db.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Já existe um template com este slug.",
-        ) from exc
-    await db.refresh(tpl)
-    return _to_template_item(tpl, storage, include_prompt=True)
-
-
 @router.put(
     "/admin/templates/{template_id}",
     response_model=TemplateItem,
@@ -344,41 +305,3 @@ async def update_admin_template(
     await db.commit()
     await db.refresh(tpl)
     return _to_template_item(tpl, storage, include_prompt=True)
-
-
-@router.delete(
-    "/admin/templates/{template_id}",
-    status_code=status.HTTP_204_NO_CONTENT,
-    dependencies=[Depends(require_csrf)],
-)
-async def delete_admin_template(
-    template_id: int,
-    current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db_session),
-    storage: StorageProtocol = Depends(get_storage),
-) -> Response:
-    _require_admin(current_user)
-    tpl = (
-        await db.execute(select(Template).where(Template.id == template_id))
-    ).scalar_one_or_none()
-    if tpl is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Template not found.")
-
-    refs = int(
-        (
-            await db.execute(
-                select(func.count()).select_from(Job).where(Job.template_id == template_id)
-            )
-        ).scalar_one()
-    )
-    if refs > 0:
-        tpl.is_active = False
-        await db.commit()
-    else:
-        if tpl.preview_key:
-            await storage.delete_object(key=tpl.preview_key)
-        if tpl.reference_video_key:
-            await storage.delete_object(key=tpl.reference_video_key)
-        await db.delete(tpl)
-        await db.commit()
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
