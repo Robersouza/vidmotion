@@ -20,7 +20,7 @@ from app.ml.age_gate import estimate_age
 from app.providers.deepstrip import DeepStripClient, DeepStripProtocol
 from app.providers.mercadopago import MercadoPagoClient, MercadoPagoProtocol
 from app.redis_client import create_arq_pool, create_redis_client
-from app.routers import admin, auth, health, jobs, payments, providers, templates, uploads
+from app.routers import admin, auth, health, jobs, payments, providers, share, templates, uploads
 from app.sentry_config import init_sentry
 from app.storage import S3StorageService, StorageProtocol
 
@@ -191,6 +191,7 @@ def create_app(
     application.include_router(jobs.router)
     application.include_router(payments.router)
     application.include_router(admin.router)
+    application.include_router(share.router)
 
     return application
 
