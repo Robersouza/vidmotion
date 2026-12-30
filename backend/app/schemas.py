@@ -85,6 +85,7 @@ class TemplateItem(BaseModel):
     id: int
     slug: str
     name_pt: str
+    category: str = "geral"
     duration_s: int
     credit_cost: int
     tags: list[str] = Field(default_factory=list)
@@ -96,6 +97,9 @@ class TemplateItem(BaseModel):
     preview_url: str | None = None
     reference_video_key: str | None = None
     prompt_base: str | None = None
+    verified: bool = False
+    generation_count: int = 0
+    success_rate: float | None = None
 
 
 class TemplateAdminCreate(BaseModel):

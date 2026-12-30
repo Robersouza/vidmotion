@@ -1,17 +1,21 @@
 from __future__ import annotations
 
+from typing import Literal
 import uuid
 
-from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile, status
+from redis.asyncio import Redis
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
 from app.deps import (
+    authenticate_user_from_request,
     get_app_settings,
     get_current_user,
     get_db_session,
+    get_redis,
     get_storage,
     require_csrf,
 )
@@ -61,6 +65,7 @@ def _to_template_item(
         id=row.id,
         slug=row.slug,
         name_pt=row.name_pt,
+        category=row.category,
         duration_s=row.duration_s,
         credit_cost=row.credit_cost,
         tags=list(row.tags or []),
@@ -72,6 +77,9 @@ def _to_template_item(
         preview_url=preview_url,
         reference_video_key=row.reference_video_key,
         prompt_base=row.prompt_base if include_prompt else None,
+        verified=bool(row.verified),
+        generation_count=int(row.generation_count or 0),
+        success_rate=row.success_rate,
     )
 
 
@@ -109,16 +117,73 @@ async def list_templates(
 
 @router.get("/templates/public", response_model=list[TemplateItem])
 async def list_public_templates(
+    request: Request,
+    category: str | None = Query(default=None),
+    tag: str | None = Query(default=None),
+    sort: Literal["success_rate", "recent"] = Query(default="success_rate"),
+    favorites: bool = Query(default=False),
+    settings: Settings = Depends(get_app_settings),
+    redis: Redis = Depends(get_redis),
     db: AsyncSession = Depends(get_db_session),
     storage: StorageProtocol = Depends(get_storage),
 ) -> list[TemplateItem]:
-    """Public read-only catalog for discovery before login."""
-    result = await db.execute(
-        select(Template)
-        .where(Template.is_active.is_(True))
-        .order_by(Template.id.asc())
+    """Public read-only catalog: only active and verified templates."""
+    current_user: User | None = None
+    try:
+        current_user = await authenticate_user_from_request(request, settings, redis, db)
+    except HTTPException:
+        current_user = None
+
+    inter_map: dict[int, TemplateInteraction] = {}
+    if current_user is not None:
+        inter_res = await db.execute(
+            select(TemplateInteraction).where(
+                TemplateInteraction.user_id == current_user.id
+            )
+        )
+        inter_map = {it.template_id: it for it in inter_res.scalars().all()}
+
+    if favorites:
+        if current_user is None:
+            return []
+        fav_ids = [tid for tid, it in inter_map.items() if it.favorited]
+        if not fav_ids:
+            return []
+    else:
+        fav_ids = None
+
+    stmt = select(Template).where(
+        Template.is_active.is_(True),
+        Template.verified.is_(True),
     )
-    return [_to_template_item(row, storage) for row in result.scalars().all()]
+    if category and category.strip():
+        stmt = stmt.where(Template.category == category.strip())
+    if fav_ids is not None:
+        stmt = stmt.where(Template.id.in_(fav_ids))
+
+    if sort == "recent":
+        stmt = stmt.order_by(Template.created_at.desc(), Template.id.desc())
+    else:
+        stmt = stmt.order_by(Template.success_rate.desc().nullslast(), Template.id.desc())
+
+    rows = list((await db.execute(stmt)).scalars().all())
+    if tag and tag.strip():
+        needle = tag.strip().lower()
+        rows = [
+            r
+            for r in rows
+            if any(str(t).strip().lower() == needle for t in (r.tags or []))
+        ]
+
+    return [
+        _to_template_item(
+            row,
+            storage,
+            liked=bool(inter_map[row.id].liked) if row.id in inter_map else False,
+            favorited=bool(inter_map[row.id].favorited) if row.id in inter_map else False,
+        )
+        for row in rows
+    ]
 
 
 async def _get_or_create_interaction(

@@ -37,6 +37,7 @@ from app.providers.deepstrip import (
     RetryableProviderError,
 )
 from app.providers.video import VideoProviderProtocol
+from app.services.template_metrics import update_template_success_metrics
 from app.redis_client import (
     cache_job_analysis_url,
     clear_cached_job_analysis_url,
@@ -1672,6 +1673,45 @@ async def advance(
                 "current_step": job.current_step,
             }
 
+        try:
+            return await _advance_active_job(
+                db=db,
+                job=job,
+                storage=storage,
+                redis=redis,
+                deepstrip=deepstrip,
+                video_provider=video_provider,
+                read_ttl=read_ttl,
+                sleep_fn=sleep_fn,
+                frame_checker=frame_checker,
+                video_qc=video_qc,
+                audio_mix_runner=audio_mix_runner,
+                seed_count=seed_count,
+                interpolate=interpolate,
+                interpolate_runner=interpolate_runner,
+            )
+        finally:
+            if job.template_id is not None and job.status in TERMINAL_JOB_STATUSES:
+                await update_template_success_metrics(db, template_id=job.template_id)
+
+
+async def _advance_active_job(
+    *,
+    db: AsyncSession,
+    job: Job,
+    storage: StorageProtocol,
+    redis: Redis,
+    deepstrip: DeepStripProtocol,
+    video_provider: VideoProviderProtocol | None,
+    read_ttl: int,
+    sleep_fn: Callable[[float], Awaitable[None]],
+    frame_checker: Callable[[bytes, bytes], Awaitable[Any]] | None,
+    video_qc: Callable[[bytes, bytes], Awaitable[Any]] | None,
+    audio_mix_runner: Callable[[list[str]], bytes] | None,
+    seed_count: int,
+    interpolate: bool,
+    interpolate_runner: Callable[[bytes, int], bytes] | None,
+) -> dict[str, Any]:
         if job.status == "needs_person_choice" and not job.person_id:
             return {
                 "job_id": str(job.id),

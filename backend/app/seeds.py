@@ -148,7 +148,7 @@ async def seed_templates(session: AsyncSession) -> list[Template]:
     for seed in TEMPLATE_SEEDS:
         if seed["slug"] in existing_slugs:
             continue
-        tpl = Template(**seed)
+        tpl = Template(**seed, verified=True)
         session.add(tpl)
         created.append(tpl)
 
