@@ -116,6 +116,7 @@ def _to_job_item(job: Job, storage: StorageProtocol) -> JobItem:
         source_faces=job.source_faces,
         person_id=job.person_id,
         estimated_age=job.estimated_age,
+        face_distance=job.face_distance,
         consent_at=job.consent_at,
         credits_held=job.credits_held,
         frame_reject_count=int(getattr(job, "frame_reject_count", 0) or 0),

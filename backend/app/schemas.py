@@ -285,6 +285,7 @@ class JobItem(BaseModel):
     source_faces: int = 1
     person_id: str | None = None
     estimated_age: float | None = None
+    face_distance: float | None = None
     consent_at: datetime | None = None
     credits_held: int = 0
     frame_reject_count: int = 0

@@ -212,6 +212,7 @@ class Job(Base):
     person_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     body_desc: Mapped[str | None] = mapped_column(Text, nullable=True)
     estimated_age: Mapped[float | None] = mapped_column(Float, nullable=True)
+    face_distance: Mapped[float | None] = mapped_column(Float, nullable=True)
     consent_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),
         nullable=True,

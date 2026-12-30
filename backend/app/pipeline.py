@@ -601,6 +601,7 @@ async def _execute_animated_step(
     video_provider: VideoProviderProtocol,
     read_ttl: int,
     sleep_fn: Callable[[float], Awaitable[None]],
+    video_qc: Callable[[bytes, bytes], Awaitable[Any]] | None = None,
 ) -> dict[str, Any]:
     """Execute `animated` step via fal.ai Wan I2V (supports template + manual + 480p/720p)."""
     if not job.result_frame_key:
@@ -667,6 +668,7 @@ async def _execute_animated_step(
 
     frame_url = storage.presign_read(job.result_frame_key, ttl=read_ttl)
     attempts = 0
+    qc_failures = 0
     last_error: Exception | None = None
     provider_label = video_provider.__class__.__name__.lower().replace("videoprovider", "") or "video"
     phase_t0 = time.perf_counter()
@@ -691,6 +693,69 @@ async def _execute_animated_step(
             elapsed_ms = int((time.perf_counter() - phase_t0) * 1000)
             gpu_ms = int(getattr(gen, "gpu_ms", 0) or elapsed_ms)
             cold_ms = int(getattr(gen, "cold_start_ms", 0) or 0)
+
+            # Fase H: Blocking video QC on frames 10/40/70 (cosine > 0.45 -> retry once, 2nd fail -> needs_review + refund)
+            if video_qc is not None:
+                src_bytes = (
+                    await storage.get_object(key=job.source_key)
+                    if job.source_key
+                    else b""
+                )
+                qc_res = await video_qc(gen.video_bytes, src_bytes)
+                job.face_distance = float(qc_res.face_distance)
+                if not qc_res.passed:
+                    qc_failures += 1
+                    if qc_failures == 1:
+                        # Retry animated once with a fresh seed
+                        seed = random.randint(0, 2**31 - 1)
+                        job.video_seed = seed
+                        steps_retry = dict(job.steps or {})
+                        steps_retry["qc"] = {
+                            "status": "retry_animated",
+                            "attempt": 1,
+                            "face_distance": float(qc_res.face_distance),
+                            "reason": qc_res.reason,
+                        }
+                        job.steps = steps_retry
+                        await db.commit()
+                        continue
+
+                    # 2nd QC failure -> needs_review + refund held credits
+                    job.status = "needs_review"
+                    job.error_code = "video_qc_failed"
+                    steps_qc_fail = dict(job.steps or {})
+                    steps_qc_fail["qc"] = {
+                        "status": "failed",
+                        "attempt": qc_failures,
+                        "face_distance": float(qc_res.face_distance),
+                        "reason": qc_res.reason,
+                    }
+                    steps_qc_fail["animated"] = {
+                        "status": "needs_review",
+                        "attempts": attempts,
+                        "error_code": "video_qc_failed",
+                        "started_at": started_at,
+                        "finished_at": _now_utc().isoformat(),
+                    }
+                    job.steps = steps_qc_fail
+                    await _refund_held_credits(db, job, reason="refund:video_qc_failed")
+                    record_job_metric(
+                        db,
+                        job_id=job.id,
+                        phase="animated",
+                        cold_start_ms=cold_ms,
+                        gpu_ms=gpu_ms,
+                        provider=provider_label,
+                        outcome="video_qc_failed",
+                    )
+                    await db.commit()
+                    await _emit_job_event(redis, job)
+                    return {
+                        "job_id": str(job.id),
+                        "status": "needs_review",
+                        "error_code": "video_qc_failed",
+                        "face_distance": float(qc_res.face_distance),
+                    }
 
             if getattr(gen, "scene_frame_bytes", None):
                 try:
@@ -1476,6 +1541,8 @@ async def advance(
     video_provider: VideoProviderProtocol | None = None,
     read_ttl: int = 3600,
     sleep_fn: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    frame_checker: Callable[[bytes, bytes], Awaitable[Any]] | None = None,
+    video_qc: Callable[[bytes, bytes], Awaitable[Any]] | None = None,
 ) -> dict[str, Any]:
     """Idempotent job state machine supporting all M2 + M3 DeepStrip & RunPod/fal modes."""
     parsed_id = job_id if isinstance(job_id, uuid.UUID) else uuid.UUID(str(job_id))
@@ -1538,20 +1605,81 @@ async def advance(
                 sleep_fn=sleep_fn,
             )
 
-        # Standard M2 pipeline: edit_frame -> animated (fal.ai Wan I2V)
+        # Standard M2 pipeline: edit_frame -> (optional frame_checklist up to 2x regen) -> animated
         steps_map = dict(job.steps or {})
         if (steps_map.get("edit_frame") or {}).get("status") != "done":
-            stop_result = await _execute_edit_frame_step(
-                db=db,
-                job=job,
-                storage=storage,
-                redis=redis,
-                deepstrip=deepstrip,
-                read_ttl=read_ttl,
-                sleep_fn=sleep_fn,
-            )
-            if stop_result is not None:
-                return stop_result
+            max_frame_tries = 3 if frame_checker is not None else 1
+            for frame_try in range(max_frame_tries):
+                stop_result = await _execute_edit_frame_step(
+                    db=db,
+                    job=job,
+                    storage=storage,
+                    redis=redis,
+                    deepstrip=deepstrip,
+                    read_ttl=read_ttl,
+                    sleep_fn=sleep_fn,
+                )
+                if stop_result is not None:
+                    return stop_result
+
+                if frame_checker is None or not job.result_frame_key:
+                    break
+
+                frame_bytes = await storage.get_object(key=job.result_frame_key)
+                src_bytes = (
+                    await storage.get_object(key=job.source_key)
+                    if job.source_key
+                    else b""
+                )
+                chk = await frame_checker(frame_bytes, src_bytes)
+                job.face_distance = float(chk.face_distance)
+                if chk.passed:
+                    steps_chk = dict(job.steps or {})
+                    steps_chk["frame_checklist"] = {
+                        "status": "passed",
+                        "attempt": frame_try + 1,
+                        "face_distance": float(chk.face_distance),
+                        "laplacian_var": float(chk.laplacian_var),
+                        "min_side_px": int(chk.min_side_px),
+                        "clip_margin": float(chk.clip_margin),
+                    }
+                    job.steps = steps_chk
+                    await db.commit()
+                    break
+
+                if frame_try < max_frame_tries - 1:
+                    # Regenerate with fresh attempt (up to 2x)
+                    steps_retry = dict(job.steps or {})
+                    steps_retry["edit_frame"] = {"status": "pending", "retry": frame_try + 1}
+                    steps_retry["frame_checklist"] = {
+                        "status": "retrying",
+                        "attempt": frame_try + 1,
+                        "reasons": list(chk.reasons),
+                    }
+                    job.steps = steps_retry
+                    await db.commit()
+                    continue
+
+                # 3rd failure -> needs_review + refund held credits
+                job.status = "needs_review"
+                job.error_code = "frame_qc_failed"
+                steps_fail = dict(job.steps or {})
+                steps_fail["frame_checklist"] = {
+                    "status": "failed",
+                    "attempt": frame_try + 1,
+                    "face_distance": float(chk.face_distance),
+                    "reasons": list(chk.reasons),
+                }
+                job.steps = steps_fail
+                await _refund_held_credits(db, job, reason="refund:frame_qc_failed")
+                await db.commit()
+                await _emit_job_event(redis, job)
+                return {
+                    "job_id": str(job.id),
+                    "status": "needs_review",
+                    "error_code": "frame_qc_failed",
+                    "face_distance": float(chk.face_distance),
+                }
 
         steps_map = dict(job.steps or {})
         require_approval = bool((job.params or {}).get("require_frame_approval", False))
@@ -1592,6 +1720,7 @@ async def advance(
                 video_provider=video_provider,
                 read_ttl=read_ttl,
                 sleep_fn=sleep_fn,
+                video_qc=video_qc,
             )
 
         return {
