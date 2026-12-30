@@ -117,13 +117,77 @@ class Template(Base):
             "duration_s between 3 and 10",
             name="templates_duration_s_check",
         ),
+        Index(
+            "templates_public_idx",
+            "category",
+            desc("success_rate"),
+            postgresql_where=text("is_active AND verified"),
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     slug: Mapped[str] = mapped_column(Text, unique=True, nullable=False)
     name_pt: Mapped[str] = mapped_column(Text, nullable=False)
-    prompt_base: Mapped[str] = mapped_column(Text, nullable=False)
-    negative_prompt: Mapped[str] = mapped_column(Text, nullable=False)
+    category: Mapped[str] = mapped_column(
+        Text,
+        nullable=False,
+        default="geral",
+        server_default=text("'geral'"),
+    )
+    prompt_base: Mapped[str] = mapped_column(
+        Text,
+        nullable=False,
+        default="",
+        server_default=text("''"),
+    )
+    block_1: Mapped[str] = mapped_column(
+        Text,
+        nullable=False,
+        default="",
+        server_default=text("''"),
+    )
+    block_2: Mapped[str] = mapped_column(
+        Text,
+        nullable=False,
+        default="",
+        server_default=text("''"),
+    )
+    block_3: Mapped[str] = mapped_column(
+        Text,
+        nullable=False,
+        default="",
+        server_default=text("''"),
+    )
+    block_4: Mapped[str] = mapped_column(
+        Text,
+        nullable=False,
+        default="",
+        server_default=text("''"),
+    )
+    block_5: Mapped[str] = mapped_column(
+        Text,
+        nullable=False,
+        default="",
+        server_default=text("''"),
+    )
+    negative: Mapped[str] = mapped_column(
+        Text,
+        nullable=False,
+        default="",
+        server_default=text("''"),
+    )
+    negative_extra: Mapped[str] = mapped_column(
+        Text,
+        nullable=False,
+        default="",
+        server_default=text("''"),
+    )
+    negative_prompt: Mapped[str] = mapped_column(
+        Text,
+        nullable=False,
+        default="",
+        server_default=text("''"),
+    )
     reference_video_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     preview_key: Mapped[str | None] = mapped_column(Text, nullable=True)
     reference_video_key: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -158,6 +222,29 @@ class Template(Base):
         nullable=False,
         default=True,
         server_default=text("true"),
+    )
+    verified: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default=text("false"),
+    )
+    verified_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    generation_count: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+        server_default=text("0"),
+    )
+    success_rate: Mapped[float | None] = mapped_column(Float, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+        server_default=func.now(),
     )
 
     jobs: Mapped[list[Job]] = relationship(back_populates="template")
