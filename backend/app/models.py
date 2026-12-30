@@ -85,6 +85,12 @@ class User(Base):
         default="user",
         server_default=text("'user'"),
     )
+    plan: Mapped[str] = mapped_column(
+        Text,
+        nullable=False,
+        default="free",
+        server_default=text("'free'"),
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -231,6 +237,7 @@ class Job(Base):
     )
     result_frame_key: Mapped[str | None] = mapped_column(Text, nullable=True)
     result_video_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    discarded_key: Mapped[str | None] = mapped_column(Text, nullable=True)
     current_step: Mapped[str] = mapped_column(
         Text,
         nullable=False,

@@ -77,6 +77,7 @@ class Settings(BaseSettings):
     age_gate_timeout_seconds: float = Field(default=30.0, ge=1.0, le=120.0)
     frame_approval_required: bool = False
     qc_enabled: bool = False
+    seed_count: int = Field(default=1, ge=1, le=2)
 
     # Payments (Fase B — Mercado Pago) & SMTP receipts
     mercadopago_access_token: str = ""

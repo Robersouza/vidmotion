@@ -68,6 +68,7 @@ class UserPublic(BaseModel):
     email: str
     credits: int
     role: str = "user"
+    plan: str = "free"
 
 
 class LogoutResponse(BaseModel):
@@ -295,6 +296,7 @@ class JobItem(BaseModel):
     steps: dict[str, Any] = Field(default_factory=dict)
     result_frame_url: str | None = None
     result_video_url: str | None = None
+    discarded_key: str | None = None
     status: JobStatus
     error_code: str | None = None
     created_at: datetime

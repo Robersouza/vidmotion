@@ -126,6 +126,7 @@ def _to_job_item(job: Job, storage: StorageProtocol) -> JobItem:
         steps=dict(job.steps or {}),
         result_frame_url=result_frame_url,
         result_video_url=result_video_url,
+        discarded_key=job.discarded_key,
         status=job.status,  # type: ignore[arg-type]
         error_code=job.error_code,
         created_at=job.created_at,

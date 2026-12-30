@@ -593,6 +593,9 @@ async def _execute_edit_frame_step(
     }
 
 
+HIGH_PLANS = frozenset({"pro", "high", "enterprise"})
+
+
 async def _execute_animated_step(
     *,
     db: AsyncSession,
@@ -604,6 +607,7 @@ async def _execute_animated_step(
     sleep_fn: Callable[[float], Awaitable[None]],
     video_qc: Callable[[bytes, bytes], Awaitable[Any]] | None = None,
     audio_mix_runner: Callable[[list[str]], bytes] | None = None,
+    seed_count: int = 1,
 ) -> dict[str, Any]:
     """Execute `animated` step via fal.ai Wan I2V (supports template + manual + 480p/720p)."""
     if not job.result_frame_key:
@@ -643,6 +647,14 @@ async def _execute_animated_step(
     if resolution not in {"480p", "720p"}:
         resolution = "480p"
     seed = job.video_seed if job.video_seed is not None else random.randint(0, 2**31 - 1)
+    requested_seeds = max(1, min(2, int(params.get("seed_count") or seed_count or 1)))
+    effective_seed_count = 1
+    if requested_seeds > 1:
+        owner = (
+            await db.execute(select(User).where(User.id == job.user_id))
+        ).scalar_one_or_none()
+        if owner is not None and (owner.plan in HIGH_PLANS or owner.role == "admin"):
+            effective_seed_count = requested_seeds
 
     max_retries = MAX_RETRIES_BY_STEP["animated"]
     started_at = _now_utc().isoformat()
@@ -691,73 +703,123 @@ async def _execute_animated_step(
                 gen_kwargs["scene_prompt"] = scene_prompt or compiled.prompt
                 gen_kwargs["identity_strength"] = identity_strength
 
-            gen = await video_provider.generate_video(**gen_kwargs)
-            elapsed_ms = int((time.perf_counter() - phase_t0) * 1000)
-            gpu_ms = int(getattr(gen, "gpu_ms", 0) or elapsed_ms)
-            cold_ms = int(getattr(gen, "cold_start_ms", 0) or 0)
-
-            # Fase H: Blocking video QC on frames 10/40/70 (cosine > 0.45 -> retry once, 2nd fail -> needs_review + refund)
-            if video_qc is not None:
+            if effective_seed_count > 1:
+                seeds_to_run = [seed, (seed + 104729) % (2**31 - 1)]
+                candidates: list[tuple[int, Any, float, Any | None]] = []
                 src_bytes = (
                     await storage.get_object(key=job.source_key)
-                    if job.source_key
+                    if (video_qc is not None and job.source_key)
                     else b""
                 )
-                qc_res = await video_qc(gen.video_bytes, src_bytes)
-                job.face_distance = float(qc_res.face_distance)
-                if not qc_res.passed:
+                for idx_s, cand_seed in enumerate(seeds_to_run):
+                    cand_kwargs = {**gen_kwargs, "seed": cand_seed}
+                    cand_gen = await video_provider.generate_video(**cand_kwargs)
+                    if video_qc is not None:
+                        cand_qc = await video_qc(cand_gen.video_bytes, src_bytes)
+                        cand_dist = float(cand_qc.face_distance)
+                    else:
+                        cand_qc = None
+                        cand_dist = float(idx_s)
+                    candidates.append((cand_seed, cand_gen, cand_dist, cand_qc))
+
+                # Pick candidate with smallest face_distance
+                candidates.sort(key=lambda item: item[2])
+                winner_seed, gen, winner_dist, winner_qc = candidates[0]
+                loser_seed, _loser_gen, _loser_dist, _loser_qc = candidates[1]
+                job.video_seed = winner_seed
+                job.discarded_key = f"out/{job.user_id}/{job.id}/discarded_{loser_seed}.mp4"
+                if winner_qc is not None:
+                    job.face_distance = winner_dist
+                elapsed_ms = int((time.perf_counter() - phase_t0) * 1000)
+                gpu_ms = int(getattr(gen, "gpu_ms", 0) or elapsed_ms)
+                cold_ms = int(getattr(gen, "cold_start_ms", 0) or 0)
+
+                if winner_qc is not None and not winner_qc.passed:
                     qc_failures += 1
                     if qc_failures == 1:
-                        # Retry animated once with a fresh seed
                         seed = random.randint(0, 2**31 - 1)
                         job.video_seed = seed
-                        steps_retry = dict(job.steps or {})
-                        steps_retry["qc"] = {
-                            "status": "retry_animated",
-                            "attempt": 1,
-                            "face_distance": float(qc_res.face_distance),
-                            "reason": qc_res.reason,
-                        }
-                        job.steps = steps_retry
                         await db.commit()
                         continue
-
-                    # 2nd QC failure -> needs_review + refund held credits
                     job.status = "needs_review"
                     job.error_code = "video_qc_failed"
-                    steps_qc_fail = dict(job.steps or {})
-                    steps_qc_fail["qc"] = {
-                        "status": "failed",
-                        "attempt": qc_failures,
-                        "face_distance": float(qc_res.face_distance),
-                        "reason": qc_res.reason,
-                    }
-                    steps_qc_fail["animated"] = {
-                        "status": "needs_review",
-                        "attempts": attempts,
-                        "error_code": "video_qc_failed",
-                        "started_at": started_at,
-                        "finished_at": _now_utc().isoformat(),
-                    }
-                    job.steps = steps_qc_fail
                     await _refund_held_credits(db, job, reason="refund:video_qc_failed")
-                    record_job_metric(
-                        db,
-                        job_id=job.id,
-                        phase="animated",
-                        cold_start_ms=cold_ms,
-                        gpu_ms=gpu_ms,
-                        provider=provider_label,
-                        outcome="video_qc_failed",
-                    )
                     await db.commit()
                     await _emit_job_event(redis, job)
                     return {
                         "job_id": str(job.id),
                         "status": "needs_review",
                         "error_code": "video_qc_failed",
-                        "face_distance": float(qc_res.face_distance),
+                        "face_distance": winner_dist,
                     }
+            else:
+                gen = await video_provider.generate_video(**gen_kwargs)
+                elapsed_ms = int((time.perf_counter() - phase_t0) * 1000)
+                gpu_ms = int(getattr(gen, "gpu_ms", 0) or elapsed_ms)
+                cold_ms = int(getattr(gen, "cold_start_ms", 0) or 0)
+
+                # Fase H: Blocking video QC on frames 10/40/70 (cosine > 0.45 -> retry once, 2nd fail -> needs_review + refund)
+                if video_qc is not None:
+                    src_bytes = (
+                        await storage.get_object(key=job.source_key)
+                        if job.source_key
+                        else b""
+                    )
+                    qc_res = await video_qc(gen.video_bytes, src_bytes)
+                    job.face_distance = float(qc_res.face_distance)
+                    if not qc_res.passed:
+                        qc_failures += 1
+                        if qc_failures == 1:
+                            # Retry animated once with a fresh seed
+                            seed = random.randint(0, 2**31 - 1)
+                            job.video_seed = seed
+                            steps_retry = dict(job.steps or {})
+                            steps_retry["qc"] = {
+                                "status": "retry_animated",
+                                "attempt": 1,
+                                "face_distance": float(qc_res.face_distance),
+                                "reason": qc_res.reason,
+                            }
+                            job.steps = steps_retry
+                            await db.commit()
+                            continue
+
+                        # 2nd QC failure -> needs_review + refund held credits
+                        job.status = "needs_review"
+                        job.error_code = "video_qc_failed"
+                        steps_qc_fail = dict(job.steps or {})
+                        steps_qc_fail["qc"] = {
+                            "status": "failed",
+                            "attempt": qc_failures,
+                            "face_distance": float(qc_res.face_distance),
+                            "reason": qc_res.reason,
+                        }
+                        steps_qc_fail["animated"] = {
+                            "status": "needs_review",
+                            "attempts": attempts,
+                            "error_code": "video_qc_failed",
+                            "started_at": started_at,
+                            "finished_at": _now_utc().isoformat(),
+                        }
+                        job.steps = steps_qc_fail
+                        await _refund_held_credits(db, job, reason="refund:video_qc_failed")
+                        record_job_metric(
+                            db,
+                            job_id=job.id,
+                            phase="animated",
+                            cold_start_ms=cold_ms,
+                            gpu_ms=gpu_ms,
+                            provider=provider_label,
+                            outcome="video_qc_failed",
+                        )
+                        await db.commit()
+                        await _emit_job_event(redis, job)
+                        return {
+                            "job_id": str(job.id),
+                            "status": "needs_review",
+                            "error_code": "video_qc_failed",
+                            "face_distance": float(qc_res.face_distance),
+                        }
 
             if getattr(gen, "scene_frame_bytes", None):
                 try:
@@ -1575,6 +1637,7 @@ async def advance(
     frame_checker: Callable[[bytes, bytes], Awaitable[Any]] | None = None,
     video_qc: Callable[[bytes, bytes], Awaitable[Any]] | None = None,
     audio_mix_runner: Callable[[list[str]], bytes] | None = None,
+    seed_count: int = 1,
 ) -> dict[str, Any]:
     """Idempotent job state machine supporting all M2 + M3 DeepStrip & RunPod/fal modes."""
     parsed_id = job_id if isinstance(job_id, uuid.UUID) else uuid.UUID(str(job_id))
@@ -1754,6 +1817,7 @@ async def advance(
                 sleep_fn=sleep_fn,
                 video_qc=video_qc,
                 audio_mix_runner=audio_mix_runner,
+                seed_count=seed_count,
             )
 
         return {
