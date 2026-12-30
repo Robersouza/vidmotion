@@ -218,6 +218,13 @@ class WorkerSettings:
     keep_result = 3600
 
 
-class HighPriorityWorkerSettings(WorkerSettings):
-    queue_name = "arq:queue:high"
+class HighPriorityWorkerSettings:
+    functions = [process_job]
     cron_jobs = []
+    on_startup = startup
+    on_shutdown = shutdown
+    redis_settings = build_arq_redis_settings(get_settings())
+    queue_name = "arq:queue:high"
+    max_jobs = 4
+    job_timeout = 900
+    keep_result = 3600
