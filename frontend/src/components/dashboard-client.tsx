@@ -419,6 +419,15 @@ export function DashboardClient() {
                 </button>
               );
             })}
+            {user?.role === "admin" && (
+              <Link
+                href="/admin/prompts"
+                className="flex w-full items-center gap-2.5 rounded-xl border border-primary/40 bg-primary/10 px-3 py-2 text-xs font-semibold text-primary transition-colors hover:bg-primary/20"
+              >
+                <Wand2 className="h-4 w-4" />
+                Prompts &amp; Importar em Lote
+              </Link>
+            )}
           </div>
         </div>
 

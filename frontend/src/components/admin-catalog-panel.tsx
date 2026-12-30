@@ -1,7 +1,8 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
-import { Film, ImagePlus, Loader2, Plus, Trash2 } from "lucide-react";
+import { Film, ImagePlus, Loader2, Plus, Trash2, Upload } from "lucide-react";
 
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -137,6 +138,23 @@ export function AdminCatalogPanel({
 
   return (
     <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-primary/40 bg-primary/10 p-4">
+        <div>
+          <h3 className="text-sm font-bold text-foreground">
+            Cadastro de Prompts em 5 Blocos &amp; Importação em Lote
+          </h3>
+          <p className="text-xs text-muted-foreground">
+            Crie templates estruturados (Câmera, Sujeito, Detalhes, Ação, Técnica), importe vários de uma vez ou verifique/despublique do catálogo.
+          </p>
+        </div>
+        <Button asChild size="sm">
+          <Link href="/admin/prompts">
+            <Upload className="mr-1.5 h-4 w-4" />
+            Abrir /admin/prompts
+          </Link>
+        </Button>
+      </div>
+
       <Card className="rounded-2xl">
         <CardHeader>
           <CardTitle className="text-lg">Admin — Adicionar Nova Cena</CardTitle>
