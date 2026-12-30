@@ -30,15 +30,19 @@ def _make_distinct_jpeg(rgb: tuple[int, int, int]) -> bytes:
 
 @pytest.fixture
 def age_gate_fixtures() -> dict[str, tuple[bytes, AgeEstimate]]:
-    """5 deterministic fixtures required by Fase A:
-    - 3 known-age fixtures (child 11y, boundary underage 21.5y, adult 29y)
-    - 1 small-face fixture (face_px=120 < 160)
-    - 1 low-score fixture (score=0.35 < 0.5)
+    """Deterministic fixtures required by Fase A:
+    - 1 child fixture (11y < 22 -> underage)
+    - 1 boundary underage fixture (21.5y < 22 -> underage)
+    - 3 adult fixtures (24y, 29y, 42y >= 22 -> pass)
+    - 1 small-face fixture (face_px=120 < 160 -> bad_image)
+    - 1 low-score fixture (score=0.35 < 0.5 -> bad_image)
     """
     return {
         "child_11": (_make_distinct_jpeg((240, 40, 40)), AgeEstimate(age=11.0, face_px=240, score=0.94)),
         "under_22": (_make_distinct_jpeg((240, 140, 40)), AgeEstimate(age=21.5, face_px=220, score=0.91)),
+        "adult_24": (_make_distinct_jpeg((40, 180, 120)), AgeEstimate(age=24.0, face_px=210, score=0.89)),
         "adult_29": (_make_distinct_jpeg((40, 200, 90)), AgeEstimate(age=29.0, face_px=260, score=0.96)),
+        "adult_42": (_make_distinct_jpeg((70, 170, 60)), AgeEstimate(age=42.0, face_px=280, score=0.97)),
         "small_face": (_make_distinct_jpeg((40, 90, 220)), AgeEstimate(age=28.0, face_px=120, score=0.93)),
         "low_score": (_make_distinct_jpeg((160, 40, 220)), AgeEstimate(age=28.0, face_px=240, score=0.35)),
     }
@@ -74,9 +78,11 @@ async def test_age_gate_unit_fixtures(
         assert exc_21.value.code == "underage"
         assert getattr(exc_21.value, "estimated_age", None) == 21.5
 
-        # 3) Known-age adult (29y >= 22) -> passes and returns AgeEstimate
-        est = await estimate_age(age_gate_fixtures["adult_29"][0])
-        assert est == AgeEstimate(age=29.0, face_px=260, score=0.96)
+        # 3) Three known-age adult fixtures (24y, 29y, 42y >= 22) -> all pass
+        for key in ("adult_24", "adult_29", "adult_42"):
+            img_bytes, expected = age_gate_fixtures[key]
+            est = await estimate_age(img_bytes)
+            assert est == expected
 
         # 4) Small face (120px < 160) -> PermanentError("bad_image")
         with pytest.raises(PermanentError) as exc_small:
