@@ -22,6 +22,7 @@ from app.redis_client import (
 )
 from app.retention import purge_expired_media
 from app.sentry_config import init_sentry
+from app.services.metrics import check_failure_rate_and_alert
 from app.storage import S3StorageService
 
 logger = logging.getLogger(__name__)
@@ -116,6 +117,18 @@ async def worker_purge_expired_media(ctx: dict[str, Any]) -> dict[str, int]:
     )
 
 
+async def worker_check_failure_alert(ctx: dict[str, Any]) -> dict[str, Any]:
+    """Periodic check: alert by email if 15-min failure rate exceeds 25%."""
+    session_factory = ctx.get("session_factory")
+    settings = ctx.get("settings")
+    if session_factory is None or settings is None:
+        return {"alert_triggered": False, "alert_sent": False}
+    return await check_failure_rate_and_alert(
+        session_factory=session_factory,
+        settings=settings,
+    )
+
+
 async def process_job(ctx: dict[str, Any], job_id: str) -> dict[str, Any]:
     """Process a queued job through M2a pipeline (`edit_frame`).
 
@@ -174,6 +187,11 @@ class WorkerSettings:
     cron_jobs = [
         cron(worker_heartbeat, second={0, 20, 40}, unique=True),
         cron(worker_purge_expired_media, hour=3, minute=15, unique=True),
+        cron(
+            worker_check_failure_alert,
+            minute={0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55},
+            unique=True,
+        ),
     ]
     on_startup = startup
     on_shutdown = shutdown

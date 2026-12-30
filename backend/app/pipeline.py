@@ -10,6 +10,7 @@ import random
 import shutil
 import subprocess
 import tempfile
+import time
 from typing import Any
 import uuid
 
@@ -40,6 +41,7 @@ from app.redis_client import (
     get_cached_job_analysis_url,
     publish_job_event,
 )
+from app.services.metrics import record_job_metric
 from app.storage import StorageProtocol
 
 logger = logging.getLogger(__name__)
@@ -666,6 +668,8 @@ async def _execute_animated_step(
     frame_url = storage.presign_read(job.result_frame_key, ttl=read_ttl)
     attempts = 0
     last_error: Exception | None = None
+    provider_label = video_provider.__class__.__name__.lower().replace("videoprovider", "") or "video"
+    phase_t0 = time.perf_counter()
 
     for attempt_idx in range(max_retries + 1):
         attempts = attempt_idx + 1
@@ -684,6 +688,9 @@ async def _execute_animated_step(
                 gen_kwargs["identity_strength"] = identity_strength
 
             gen = await video_provider.generate_video(**gen_kwargs)
+            elapsed_ms = int((time.perf_counter() - phase_t0) * 1000)
+            gpu_ms = int(getattr(gen, "gpu_ms", 0) or elapsed_ms)
+            cold_ms = int(getattr(gen, "cold_start_ms", 0) or 0)
 
             if getattr(gen, "scene_frame_bytes", None):
                 try:
@@ -727,6 +734,15 @@ async def _execute_animated_step(
                 "finished_at": finished_at.isoformat(),
             }
             job.steps = steps_done
+            record_job_metric(
+                db,
+                job_id=job.id,
+                phase="animated",
+                cold_start_ms=cold_ms,
+                gpu_ms=gpu_ms,
+                provider=provider_label,
+                outcome="ok",
+            )
             await db.commit()
             await _emit_job_event(redis, job)
             return {
@@ -751,6 +767,15 @@ async def _execute_animated_step(
                 "finished_at": finished_at.isoformat(),
             }
             job.steps = steps_fail
+            record_job_metric(
+                db,
+                job_id=job.id,
+                phase="animated",
+                cold_start_ms=0,
+                gpu_ms=int((time.perf_counter() - phase_t0) * 1000),
+                provider=provider_label,
+                outcome=exc.code,
+            )
             await db.commit()
             await _emit_job_event(redis, job)
             return {
@@ -1322,6 +1347,7 @@ async def _execute_runpod_video_swap(
     )
 
     attempts = 0
+    swap_t0 = time.perf_counter()
     for attempt_idx in range(max_retries + 1):
         attempts = attempt_idx + 1
         try:
@@ -1337,6 +1363,9 @@ async def _execute_runpod_video_swap(
                 denoise_strength=denoise_strength,
                 seed=seed,
             )
+            swap_elapsed_ms = int((time.perf_counter() - swap_t0) * 1000)
+            swap_gpu_ms = int(getattr(gen, "gpu_ms", 0) or swap_elapsed_ms)
+            swap_cold_ms = int(getattr(gen, "cold_start_ms", 0) or 0)
             out_video_key = build_output_video_key(user_id=job.user_id, job_id=job.id)
             await storage.put_object(
                 key=out_video_key,
@@ -1359,6 +1388,15 @@ async def _execute_runpod_video_swap(
                 "finished_at": finished_at.isoformat(),
             }
             job.steps = steps_done
+            record_job_metric(
+                db,
+                job_id=job.id,
+                phase=mode,
+                cold_start_ms=swap_cold_ms,
+                gpu_ms=swap_gpu_ms,
+                provider="runpod",
+                outcome="ok",
+            )
             await db.commit()
             await _emit_job_event(redis, job, progress=100, stage_label="Concluído!")
             return {

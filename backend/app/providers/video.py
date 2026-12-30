@@ -32,6 +32,8 @@ class VideoGenerationResult:
     video_bytes: bytes
     content_type: str = "video/mp4"
     scene_frame_bytes: bytes | None = None
+    cold_start_ms: int = 0
+    gpu_ms: int = 0
 
 
 class VideoProviderProtocol(Protocol):
@@ -386,6 +388,8 @@ class RunPodVideoProvider:
         status_url = f"{self._api_base_url}/{self._endpoint_id}/status/{job_id}"
         deadline = time.monotonic() + self._poll_timeout
         output: dict[str, Any] = {}
+        delay_ms = 0
+        exec_ms = 0
         while True:
             st_resp = await self._request("GET", status_url)
             st_data = _safe_json(st_resp)
@@ -398,6 +402,8 @@ class RunPodVideoProvider:
             if st == "COMPLETED":
                 raw_out = st_data.get("output")
                 output = raw_out if isinstance(raw_out, dict) else {}
+                delay_ms = int(st_data.get("delayTime") or 0)
+                exec_ms = int(st_data.get("executionTime") or 0)
                 break
             if st in {"FAILED", "CANCELLED", "TIMED_OUT"}:
                 raise RetryableProviderError(
@@ -423,6 +429,8 @@ class RunPodVideoProvider:
                 video_bytes=raw,
                 content_type="video/mp4",
                 scene_frame_bytes=scene_frame_bytes,
+                cold_start_ms=delay_ms,
+                gpu_ms=exec_ms,
             )
 
         video_obj = output.get("video")
@@ -498,6 +506,8 @@ class RunPodVideoProvider:
         status_url = f"{self._api_base_url}/{self._endpoint_id}/status/{job_id}"
         deadline = time.monotonic() + self._poll_timeout
         output: dict[str, Any] = {}
+        delay_ms = 0
+        exec_ms = 0
         while True:
             st_resp = await self._request("GET", status_url)
             st_data = _safe_json(st_resp)
@@ -510,6 +520,8 @@ class RunPodVideoProvider:
             if st == "COMPLETED":
                 raw_out = st_data.get("output")
                 output = raw_out if isinstance(raw_out, dict) else {}
+                delay_ms = int(st_data.get("delayTime") or 0)
+                exec_ms = int(st_data.get("executionTime") or 0)
                 break
             if st in {"FAILED", "CANCELLED", "TIMED_OUT"}:
                 raise RetryableProviderError(

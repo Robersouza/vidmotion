@@ -100,6 +100,7 @@ class Settings(BaseSettings):
     # Observability
     sentry_dsn: str = ""
     sentry_traces_sample_rate: float = Field(default=0.1, ge=0.0, le=1.0)
+    alert_email: str = ""
 
     @field_validator(
         "s3_endpoint_url",
@@ -121,6 +122,7 @@ class Settings(BaseSettings):
         "smtp_user",
         "smtp_password",
         "smtp_from",
+        "alert_email",
         mode="before",
     )
     @classmethod
