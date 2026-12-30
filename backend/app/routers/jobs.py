@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import Settings
 from app.deps import (
     authenticate_user_from_request,
+    get_age_gate,
     get_app_settings,
     get_arq_pool,
     get_current_user,
@@ -32,6 +33,7 @@ from app.image_validation import (
     build_output_frame_key,
     strip_exif_from_bytes,
 )
+from app.ml.age_gate import compute_image_sha256
 from app.models import CreditLedger, Job, Template, User
 from app.providers.deepstrip import (
     DeepStripProtocol,
@@ -45,7 +47,9 @@ from app.redis_client import (
     cache_job_analysis_url,
     clear_cached_job_analysis_url,
     clear_upload_cache,
+    get_age_gate_rejected,
     is_upload_cached,
+    mark_age_gate_rejected,
     publish_job_event,
 )
 from app.schemas import (
@@ -162,6 +166,7 @@ async def create_job(
     arq_pool: Any = Depends(get_arq_pool),
     storage: StorageProtocol = Depends(get_storage),
     deepstrip: DeepStripProtocol | None = Depends(get_deepstrip),
+    age_gate: Any | None = Depends(get_age_gate),
 ) -> JobCreateResponse | JSONResponse:
     expected_prefix = f"uploads/{current_user.id}/"
     is_shared_template_media = payload.source_key.startswith("templates/")
@@ -261,6 +266,88 @@ async def create_job(
             else {}
         ),
     )
+
+    # Fase A: Local age gate (InsightFace buffalo_l genderage) BEFORE holding credits.
+    # Never retries an already-rejected input hash; never logs image bytes or base64.
+    age_gate_target_key: str | None = None
+    if age_gate is not None:
+        if payload.source_key.lower().endswith((".jpg", ".png", ".webp")):
+            age_gate_target_key = payload.source_key
+        elif params.get("face_key") and str(params["face_key"]).lower().endswith(
+            (".jpg", ".png", ".webp")
+        ):
+            age_gate_target_key = str(params["face_key"]).strip()
+
+    if age_gate is not None and age_gate_target_key is not None:
+        raw_image_bytes = await storage.get_object(key=age_gate_target_key)
+        content_hash = compute_image_sha256(raw_image_bytes)
+        cached_rejection = await get_age_gate_rejected(redis, content_hash=content_hash)
+        if cached_rejection is not None:
+            cached_age = cached_rejection.get("estimated_age")
+            job.estimated_age = float(cached_age) if cached_age is not None else None
+            job.status = "failed"
+            job.error_code = str(cached_rejection["error_code"])
+            job.finished_at = datetime.now(timezone.utc)
+            job.credits_held = 0
+            db.add(job)
+            await db.commit()
+            await db.refresh(job)
+            logger.info(
+                "Age gate rejected cached input without retry",
+                extra={
+                    "job_id": str(job.id),
+                    "source_key": age_gate_target_key,
+                    "error_code": job.error_code,
+                },
+            )
+            return JobCreateResponse(
+                job_id=job.id,
+                status="failed",
+                error_code=job.error_code,
+            )
+
+        try:
+            age_est = await age_gate(raw_image_bytes)
+        except PermanentError as exc:
+            est_age = getattr(exc, "estimated_age", None)
+            job.estimated_age = float(est_age) if est_age is not None else None
+            job.status = "failed"
+            job.error_code = exc.code
+            job.finished_at = datetime.now(timezone.utc)
+            job.credits_held = 0
+            db.add(job)
+            await db.commit()
+            await db.refresh(job)
+            await mark_age_gate_rejected(
+                redis,
+                content_hash=content_hash,
+                error_code=exc.code,
+                estimated_age=job.estimated_age,
+            )
+            logger.info(
+                "Age gate rejected input before credit hold",
+                extra={
+                    "job_id": str(job.id),
+                    "source_key": age_gate_target_key,
+                    "error_code": job.error_code,
+                    "estimated_age": job.estimated_age,
+                },
+            )
+            return JobCreateResponse(
+                job_id=job.id,
+                status="failed",
+                error_code=job.error_code,
+            )
+
+        job.estimated_age = float(age_est.age)
+        steps_ag = dict(job.steps or {})
+        steps_ag["age_gate"] = {
+            "status": "done",
+            "age": float(age_est.age),
+            "face_px": int(age_est.face_px),
+            "score": float(age_est.score),
+        }
+        job.steps = steps_ag
 
     needs_upfront_person_analysis = (
         (payload.mode in {"template", "manual"} and not recreate_scene_direct)

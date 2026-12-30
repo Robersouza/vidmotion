@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.config import Settings, get_settings
 from app.db import create_engine_and_sessionmaker
 from app.logging_config import configure_logging, request_id_ctx
+from app.ml.age_gate import estimate_age
 from app.providers.deepstrip import DeepStripClient, DeepStripProtocol
 from app.redis_client import create_arq_pool, create_redis_client
 from app.routers import auth, health, jobs, providers, templates, uploads
@@ -33,6 +34,7 @@ def create_app(
     arq_pool: Any | None = None,
     storage: StorageProtocol | None = None,
     deepstrip: DeepStripProtocol | None = None,
+    age_gate: Any | None = None,
 ) -> FastAPI:
     app_settings = settings or get_settings()
     configure_logging(
@@ -81,6 +83,13 @@ def create_app(
             )
         else:
             application.state.deepstrip = None
+
+        if age_gate is not None:
+            application.state.age_gate = age_gate
+        elif app_settings.age_gate_enabled:
+            application.state.age_gate = estimate_age
+        else:
+            application.state.age_gate = None
 
         logger.info(
             "API application ready",

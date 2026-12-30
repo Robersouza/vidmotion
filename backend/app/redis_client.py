@@ -15,6 +15,7 @@ SESSION_KEY_PREFIX = "session:"
 UPLOAD_KEY_PREFIX = "upload:"
 JOB_EVENTS_CHANNEL_PREFIX = "job_events:"
 JOB_ANALYSIS_URL_PREFIX = "job_analysis_url:"
+AGE_GATE_REJECTED_PREFIX = "age_gate:rejected:"
 WORKER_HEARTBEAT_KEY = "worker:heartbeat"
 
 
@@ -142,3 +143,37 @@ async def clear_cached_job_analysis_url(
     job_id: str,
 ) -> None:
     await redis.delete(f"{JOB_ANALYSIS_URL_PREFIX}{job_id}")
+
+
+async def mark_age_gate_rejected(
+    redis: Redis,
+    *,
+    content_hash: str,
+    error_code: str,
+    estimated_age: float | None = None,
+    ttl_seconds: int = 86400 * 30,
+) -> None:
+    """Persist rejected image hash in Redis so the same rejected input is never retried."""
+    payload = json.dumps(
+        {
+            "error_code": error_code,
+            "estimated_age": estimated_age,
+            "rejected_at": datetime.now(timezone.utc).isoformat(),
+        }
+    )
+    await redis.set(f"{AGE_GATE_REJECTED_PREFIX}{content_hash}", payload, ex=ttl_seconds)
+
+
+async def get_age_gate_rejected(
+    redis: Redis,
+    *,
+    content_hash: str,
+) -> dict[str, Any] | None:
+    raw = await redis.get(f"{AGE_GATE_REJECTED_PREFIX}{content_hash}")
+    if not raw:
+        return None
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) and "error_code" in parsed else None
+    except json.JSONDecodeError:
+        return None

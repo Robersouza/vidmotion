@@ -162,6 +162,7 @@ def test_settings() -> Settings:
         rate_limit_jobs_per_hour=5,
         s3_presigned_url_ttl_seconds=900,
         sse_heartbeat_seconds=0.5,
+        age_gate_enabled=False,
     )
 
 

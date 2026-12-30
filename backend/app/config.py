@@ -65,13 +65,16 @@ class Settings(BaseSettings):
     s3_provider_read_ttl_seconds: int = Field(default=3600, ge=60, le=86400)
     s3_addressing_style: Literal["auto", "path", "virtual"] = "path"
 
-    # External inference providers (M2/M3)
+    # External inference providers (M2/M3/Fase A)
     deepstrip_key: str = ""
     deepstrip_base_url: str = "https://deepstrip.com"
     fal_key: str = ""
     runpod_api_key: str = ""
     runpod_endpoint_id: str = ""
+    edit_provider: str = "runpod"
     video_provider: str = "fal"
+    age_gate_enabled: bool = True
+    age_gate_timeout_seconds: float = Field(default=30.0, ge=1.0, le=120.0)
 
     # Upload limits
     upload_max_bytes: int = Field(default=12 * 1024 * 1024, ge=1024)
@@ -97,6 +100,7 @@ class Settings(BaseSettings):
         "fal_key",
         "runpod_api_key",
         "runpod_endpoint_id",
+        "edit_provider",
         "video_provider",
         mode="before",
     )

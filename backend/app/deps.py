@@ -42,6 +42,10 @@ def get_deepstrip(request: Request) -> Any | None:
     return getattr(request.app.state, "deepstrip", None)
 
 
+def get_age_gate(request: Request) -> Any | None:
+    return getattr(request.app.state, "age_gate", None)
+
+
 def require_csrf(
     request: Request,
     settings: Settings = Depends(get_app_settings),
