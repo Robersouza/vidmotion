@@ -40,7 +40,7 @@ def _neutral_payload(
         "category": category,
         "tags": tags or ["t1"],
         "block_1": "bloco 1",
-        "block_2": "bloco 2",
+        "block_2": "bloco 2 {body_desc}",
         "block_3": "bloco 3",
         "block_4": "bloco 4",
         "block_5": "bloco 5",
@@ -313,5 +313,7 @@ async def test_sql_success_rate_window_50_and_pipeline_hook(
 
     async with sf() as db:
         tpl = (await db.execute(select(Template).where(Template.id == tpl_id))).scalar_one()
+        job_done = (await db.execute(select(Job).where(Job.id == jid))).scalar_one()
         assert tpl.generation_count == 3
         assert tpl.success_rate == pytest.approx(1.0, abs=1e-4)
+        assert job_done.compiled_prompt == "bloco 1. bloco 2 female. bloco 3. bloco 4. bloco 5"

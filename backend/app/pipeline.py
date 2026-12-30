@@ -27,7 +27,8 @@ from app.image_validation import (
     strip_exif_from_bytes,
 )
 from app.models import AudioBed, CreditLedger, Job, Template, User
-from app.prompt_compiler import compile_prompt
+from app.ml.compiler import compile_prompt as compile_template_blocks
+from app.prompt_compiler import CompiledPrompt, compile_prompt
 from app.providers.deepstrip import (
     DeepStripProtocol,
     InvalidParamsError,
@@ -626,26 +627,42 @@ async def _execute_animated_step(
         template = tpl_result.scalar_one_or_none()
 
     custom_template_prompt = (job.user_prompt or "").strip() or None
-    effective_prompt_base = (
-        custom_template_prompt
-        if (job.mode == "template" and custom_template_prompt)
-        else (template.prompt_base if template is not None else None)
+    has_five_blocks = (
+        template is not None
+        and bool((template.block_1 or "").strip())
+        and bool((template.block_2 or "").strip())
+        and bool((template.block_3 or "").strip())
+        and bool((template.block_4 or "").strip())
+        and bool((template.block_5 or "").strip())
     )
     recreate_scene = bool(params.get("recreate_scene", False))
     raw_prompt = bool(params.get("raw_prompt", False)) or recreate_scene
     custom_negative = str(params.get("negative_prompt") or "").strip() or None
     scene_prompt = str(params.get("scene_prompt") or "").strip() or None
     identity_strength = float(params.get("identity_strength", 0.75))
-    compiled = compile_prompt(
-        mode=job.mode,
-        prompt_base=effective_prompt_base,
-        user_prompt=job.user_prompt,
-        body_desc=job.body_desc,
-        negative_prompt=custom_negative
-        or (template.negative_prompt if template is not None else None),
-        append_suffix=not raw_prompt,
-        general_negative=recreate_scene or raw_prompt,
-    )
+
+    if job.mode == "template" and not custom_template_prompt and has_five_blocks:
+        pos_blocks, neg_blocks = compile_template_blocks(template, job.body_desc or "")
+        compiled = CompiledPrompt(
+            prompt=pos_blocks,
+            negative_prompt=custom_negative or neg_blocks,
+        )
+    else:
+        effective_prompt_base = (
+            custom_template_prompt
+            if (job.mode == "template" and custom_template_prompt)
+            else (template.prompt_base if template is not None else None)
+        )
+        compiled = compile_prompt(
+            mode=job.mode,
+            prompt_base=effective_prompt_base,
+            user_prompt=job.user_prompt,
+            body_desc=job.body_desc,
+            negative_prompt=custom_negative
+            or (template.negative_prompt if template is not None else None),
+            append_suffix=not raw_prompt,
+            general_negative=recreate_scene or raw_prompt,
+        )
     duration_s = int(params.get("duration_s") or (template.duration_s if template is not None else 5))
     resolution = str(params.get("resolution") or "480p")
     if resolution not in {"480p", "720p"}:
