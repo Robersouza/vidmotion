@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+import importlib.util
 import logging
 import time
 from typing import Any
@@ -90,7 +91,17 @@ def create_app(
         if age_gate is not None:
             application.state.age_gate = age_gate
         elif app_settings.age_gate_enabled:
-            application.state.age_gate = estimate_age
+            has_ml = (
+                importlib.util.find_spec("numpy") is not None
+                and importlib.util.find_spec("insightface") is not None
+            )
+            if has_ml:
+                application.state.age_gate = estimate_age
+            else:
+                logger.warning(
+                    "Local age gate skipped: numpy/insightface not installed in API runtime"
+                )
+                application.state.age_gate = None
         else:
             application.state.age_gate = None
 
@@ -128,14 +139,6 @@ def create_app(
         redoc_url="/redoc" if app_settings.app_env != "production" else None,
         openapi_url="/openapi.json" if app_settings.app_env != "production" else None,
         lifespan=lifespan,
-    )
-
-    application.add_middleware(
-        CORSMiddleware,
-        allow_origins=app_settings.cors_origin_list,
-        allow_credentials=True,
-        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["Content-Type", app_settings.csrf_header_name],
     )
 
     @application.middleware("http")
@@ -182,6 +185,14 @@ def create_app(
         )
         request_id_ctx.reset(token)
         return response
+
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=app_settings.cors_origin_list,
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Content-Type", app_settings.csrf_header_name],
+    )
 
     application.include_router(health.router)
     application.include_router(auth.router)
