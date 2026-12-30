@@ -18,13 +18,14 @@ from redis.asyncio import Redis
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.audio_mix import mix_audio_bed_nonblocking
 from app.image_validation import (
     ImageValidationError,
     build_output_frame_key,
     build_output_video_key,
     strip_exif_from_bytes,
 )
-from app.models import CreditLedger, Job, Template, User
+from app.models import AudioBed, CreditLedger, Job, Template, User
 from app.prompt_compiler import compile_prompt
 from app.providers.deepstrip import (
     DeepStripProtocol,
@@ -602,6 +603,7 @@ async def _execute_animated_step(
     read_ttl: int,
     sleep_fn: Callable[[float], Awaitable[None]],
     video_qc: Callable[[bytes, bytes], Awaitable[Any]] | None = None,
+    audio_mix_runner: Callable[[list[str]], bytes] | None = None,
 ) -> dict[str, Any]:
     """Execute `animated` step via fal.ai Wan I2V (supports template + manual + 480p/720p)."""
     if not job.result_frame_key:
@@ -777,10 +779,38 @@ async def _execute_animated_step(
                         extra={"job_id": str(job.id), "error": str(scene_exc)},
                     )
 
+            final_video_bytes = gen.video_bytes
+            audio_mixed = False
+            if job.template_id is not None:
+                bed = (
+                    await db.execute(
+                        select(AudioBed)
+                        .where(
+                            AudioBed.template_id == job.template_id,
+                            AudioBed.is_active.is_(True),
+                        )
+                        .order_by(AudioBed.id.desc())
+                    )
+                ).scalars().first()
+                if bed is not None and bed.key:
+                    try:
+                        audio_bytes = await storage.get_object(key=bed.key)
+                        final_video_bytes, audio_mixed = await mix_audio_bed_nonblocking(
+                            final_video_bytes,
+                            audio_bytes,
+                            duration_s=float(duration_s),
+                            runner=audio_mix_runner,
+                        )
+                    except Exception as audio_exc:
+                        logger.warning(
+                            "Failed to load audio bed; continuing without audio",
+                            extra={"job_id": str(job.id), "error": str(audio_exc)},
+                        )
+
             video_key = build_output_video_key(user_id=job.user_id, job_id=job.id)
             await storage.put_object(
                 key=video_key,
-                data=gen.video_bytes,
+                data=final_video_bytes,
                 content_type=gen.content_type,
             )
 
@@ -795,6 +825,7 @@ async def _execute_animated_step(
                 "attempts": attempts,
                 "provider_id": gen.provider_id,
                 "resolution": resolution,
+                "audio_mixed": audio_mixed,
                 "started_at": started_at,
                 "finished_at": finished_at.isoformat(),
             }
@@ -1543,6 +1574,7 @@ async def advance(
     sleep_fn: Callable[[float], Awaitable[None]] = asyncio.sleep,
     frame_checker: Callable[[bytes, bytes], Awaitable[Any]] | None = None,
     video_qc: Callable[[bytes, bytes], Awaitable[Any]] | None = None,
+    audio_mix_runner: Callable[[list[str]], bytes] | None = None,
 ) -> dict[str, Any]:
     """Idempotent job state machine supporting all M2 + M3 DeepStrip & RunPod/fal modes."""
     parsed_id = job_id if isinstance(job_id, uuid.UUID) else uuid.UUID(str(job_id))
@@ -1721,6 +1753,7 @@ async def advance(
                 read_ttl=read_ttl,
                 sleep_fn=sleep_fn,
                 video_qc=video_qc,
+                audio_mix_runner=audio_mix_runner,
             )
 
         return {
