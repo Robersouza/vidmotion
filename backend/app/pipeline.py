@@ -1690,7 +1690,7 @@ async def advance(
     session_factory: async_sessionmaker[AsyncSession],
     storage: StorageProtocol,
     redis: Redis | None,
-    deepstrip: DeepStripProtocol,
+    deepstrip: DeepStripProtocol | None,
     video_provider: VideoProviderProtocol | None = None,
     read_ttl: int = 3600,
     sleep_fn: Callable[[float], Awaitable[None]] = asyncio.sleep,
@@ -1701,6 +1701,7 @@ async def advance(
     seed_count: int = 1,
     interpolate: bool = False,
     interpolate_runner: Callable[[list[str]], bytes] | None = None,
+    edit_provider: str = "deepstrip",
 ) -> dict[str, Any]:
     """Idempotent job state machine supporting all M2 + M3 DeepStrip & RunPod/fal modes."""
     parsed_id = job_id if isinstance(job_id, uuid.UUID) else uuid.UUID(str(job_id))
@@ -1736,6 +1737,7 @@ async def advance(
                 seed_count=seed_count,
                 interpolate=interpolate,
                 interpolate_runner=interpolate_runner,
+                edit_provider=edit_provider,
             )
         finally:
             if job.template_id is not None and job.status in TERMINAL_JOB_STATUSES:
@@ -1748,7 +1750,7 @@ async def _advance_active_job(
     job: Job,
     storage: StorageProtocol,
     redis: Redis,
-    deepstrip: DeepStripProtocol,
+    deepstrip: DeepStripProtocol | None,
     video_provider: VideoProviderProtocol | None,
     read_ttl: int,
     sleep_fn: Callable[[float], Awaitable[None]],
@@ -1759,6 +1761,7 @@ async def _advance_active_job(
     seed_count: int,
     interpolate: bool,
     interpolate_runner: Callable[[bytes, int], bytes] | None,
+    edit_provider: str = "deepstrip",
 ) -> dict[str, Any]:
         if job.status == "needs_person_choice" and not job.person_id:
             return {
@@ -1806,7 +1809,30 @@ async def _advance_active_job(
 
         # Standard M2 pipeline: edit_frame -> (optional frame_checklist up to 2x regen) -> animated
         steps_map = dict(job.steps or {})
-        if (steps_map.get("edit_frame") or {}).get("status") != "done":
+        use_runpod_direct_edit = (
+            (edit_provider or "").lower() == "runpod" or deepstrip is None
+        )
+        if (steps_map.get("edit_frame") or {}).get("status") != "done" and use_runpod_direct_edit:
+            job.result_frame_key = job.source_key
+            job.current_step = "edit_frame"
+            job_params = dict(job.params or {})
+            if "recreate_scene" not in job_params:
+                job_params["recreate_scene"] = True
+            job.params = job_params
+            steps_map["edit_frame"] = {
+                "status": "done",
+                "provider": "runpod",
+                "provider_mode": "runpod_direct",
+            }
+            job.steps = steps_map
+            await db.commit()
+            await _emit_job_event(
+                redis,
+                job,
+                progress=25,
+                stage_label="Enviando foto direto para GPU RunPod (0 créditos DeepStrip)...",
+            )
+        elif (steps_map.get("edit_frame") or {}).get("status") != "done":
             max_frame_tries = 3 if frame_checker is not None else 1
             for frame_try in range(max_frame_tries):
                 stop_result = await _execute_edit_frame_step(

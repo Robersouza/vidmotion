@@ -340,3 +340,77 @@ async def test_reanimate_rebuild_base_frame_runs_build_base_frame_again(
     )
     assert out["status"] == "ready"
     assert rebuild_calls == 1
+
+
+async def test_edit_provider_runpod_skips_deepstrip_completely(
+    client: AsyncClient,
+    app_env: dict[str, Any],
+) -> None:
+    """When edit_provider='runpod', template jobs skip DeepStrip (0 DeepStrip credits)
+    and run directly on RunPod GPU even if DeepStrip is out of credits."""
+    from app.providers.deepstrip import ProviderOutOfCreditsError
+
+    user_data, csrf = await register_and_get_csrf(client, email="rp_direct@example.com")
+    headers = {"X-CSRF-Token": csrf}
+
+    class OutOfCreditsDeepStrip(FakeDeepStrip):
+        async def analyze_persons(self, image_url: str) -> list[dict[str, Any]]:
+            raise ProviderOutOfCreditsError("DeepStrip 402")
+
+        async def submit_undress_v3(self, **kwargs: Any) -> str:
+            raise ProviderOutOfCreditsError("DeepStrip 402")
+
+    up = await client.post(
+        "/v1/uploads",
+        headers=headers,
+        files={"file": ("p.jpg", make_jpeg_bytes(600, 800), "image/jpeg")},
+    )
+    source_key = up.json()["key"]
+
+    async with app_env["session_factory"]() as db:
+        u = (await db.execute(select(User).where(User.id == uuid.UUID(user_data["id"])))).scalar_one()
+        u.credits = 50
+        tpl = (await db.execute(select(Template).where(Template.slug == "doggy-pov"))).scalar_one()
+        tpl_id = tpl.id
+        await db.commit()
+
+    # Simulate production settings with edit_provider='runpod'
+    app_env["settings"].app_env = "production"
+    app_env["settings"].edit_provider = "runpod"
+    app_env["app"].state.deepstrip = OutOfCreditsDeepStrip()
+
+    r_job = await client.post(
+        "/v1/jobs",
+        headers=headers,
+        json={
+            "source_key": source_key,
+            "mode": "template",
+            "template_id": tpl_id,
+            "consent": True,
+        },
+    )
+    assert r_job.status_code == 201, r_job.text
+    jid = uuid.UUID(r_job.json()["job_id"])
+
+    seen_recreate: list[bool] = []
+
+    class FakeRunPodVid:
+        async def generate_video(self, **kwargs: Any) -> VideoGenerationResult:
+            seen_recreate.append(bool(kwargs.get("recreate_scene", False)))
+            return VideoGenerationResult(
+                provider_id="rp-direct-1",
+                video_url="runpod://inline",
+                video_bytes=b"\x00\x00\x00\x18ftypmp42runpod",
+            )
+
+    out = await advance(
+        jid,
+        session_factory=app_env["session_factory"],
+        storage=app_env["storage"],
+        redis=app_env["redis"],
+        deepstrip=OutOfCreditsDeepStrip(),
+        video_provider=FakeRunPodVid(),
+        edit_provider="runpod",
+    )
+    assert out["status"] == "ready"
+    assert seen_recreate == [True]

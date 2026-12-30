@@ -155,7 +155,10 @@ async def process_job(ctx: dict[str, Any], job_id: str) -> dict[str, Any]:
     redis_client = ctx.get("app_redis")
     settings = ctx.get("settings")
 
-    if session_factory is not None and storage is not None and deepstrip is not None:
+    video_provider = ctx.get("video_provider")
+    if session_factory is not None and storage is not None and (
+        deepstrip is not None or video_provider is not None
+    ):
         read_ttl = (
             settings.s3_provider_read_ttl_seconds if settings is not None else 3600
         )
@@ -165,10 +168,11 @@ async def process_job(ctx: dict[str, Any], job_id: str) -> dict[str, Any]:
             storage=storage,
             redis=redis_client,
             deepstrip=deepstrip,
-            video_provider=ctx.get("video_provider"),
+            video_provider=video_provider,
             read_ttl=read_ttl,
             seed_count=settings.seed_count if settings is not None else 1,
             interpolate=settings.interpolate if settings is not None else False,
+            edit_provider=(settings.edit_provider if settings is not None else "runpod"),
         )
 
     now_iso = datetime.now(timezone.utc).isoformat()

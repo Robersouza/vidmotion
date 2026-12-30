@@ -376,8 +376,16 @@ async def create_job(
         }
         job.steps = steps_ag
 
+    use_deepstrip_for_edit = (
+        settings.edit_provider.lower() == "deepstrip"
+        or settings.app_env == "test"
+    )
     needs_upfront_person_analysis = (
-        (payload.mode in {"template", "manual"} and not recreate_scene_direct)
+        (
+            payload.mode in {"template", "manual"}
+            and not recreate_scene_direct
+            and use_deepstrip_for_edit
+        )
         or (
             payload.mode == "undress_still"
             and str(params.get("style") or "premium_v3") == "premium_v3"
