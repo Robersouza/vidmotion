@@ -216,3 +216,8 @@ class WorkerSettings:
     max_jobs = 4
     job_timeout = 900
     keep_result = 3600
+
+
+class HighPriorityWorkerSettings(WorkerSettings):
+    queue_name = "arq:queue:high"
+    cron_jobs = []
