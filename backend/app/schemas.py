@@ -308,3 +308,61 @@ class JobListResponse(BaseModel):
 class HealthResponse(BaseModel):
     status: Literal["ok", "degraded"]
     checks: dict[str, str]
+
+
+PaymentMethodKind = Literal["pix", "card"]
+PaymentStatusKind = Literal["pending", "approved", "rejected", "refunded"]
+
+
+class PackageItem(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name_pt: str
+    credits: int
+    price_cents: int
+
+
+class PaymentCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    package_id: int = Field(ge=1)
+    payment_method: PaymentMethodKind = "pix"
+    idempotency_key: str | None = Field(default=None, min_length=8, max_length=128)
+    # Required only when payment_method == "card"
+    card_token: str | None = Field(default=None, min_length=4, max_length=256)
+    payment_method_id: str | None = Field(default=None, min_length=2, max_length=64)
+    installments: int = Field(default=1, ge=1, le=12)
+
+
+class PaymentCreateResponse(BaseModel):
+    payment_id: UUID
+    provider: str
+    provider_payment_id: str | None
+    status: PaymentStatusKind
+    amount_cents: int
+    credits: int
+    idempotency_key: str
+    qr_code: str | None = None
+    qr_code_base64: str | None = None
+    ticket_url: str | None = None
+
+
+class PaymentItem(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    package_id: int | None
+    provider: str
+    provider_payment_id: str | None
+    amount_cents: int
+    credits: int
+    status: PaymentStatusKind
+    idempotency_key: str
+    created_at: datetime
+    approved_at: datetime | None
+
+
+class PaymentListResponse(BaseModel):
+    items: list[PaymentItem]
+    total: int

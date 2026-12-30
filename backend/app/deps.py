@@ -46,6 +46,14 @@ def get_age_gate(request: Request) -> Any | None:
     return getattr(request.app.state, "age_gate", None)
 
 
+def get_mercadopago(request: Request) -> Any | None:
+    return getattr(request.app.state, "mercadopago", None)
+
+
+def get_email_sender(request: Request) -> Any | None:
+    return getattr(request.app.state, "email_sender", None)
+
+
 def require_csrf(
     request: Request,
     settings: Settings = Depends(get_app_settings),

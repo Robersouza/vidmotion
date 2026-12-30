@@ -5,7 +5,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import Template
+from app.models import Package, Template
 
 DEFAULT_NEGATIVE_PROMPT = (
     "clothing, fabric, text, watermark, extra fingers, extra limbs, "
@@ -97,6 +97,46 @@ TEMPLATE_SEEDS: tuple[dict[str, Any], ...] = (
         "is_active": True,
     },
 )
+
+
+PACKAGE_SEEDS: tuple[dict[str, Any], ...] = (
+    {
+        "name_pt": "Pacote Inicial",
+        "credits": 50,
+        "price_cents": 1990,
+        "is_active": True,
+    },
+    {
+        "name_pt": "Pacote Popular",
+        "credits": 150,
+        "price_cents": 4990,
+        "is_active": True,
+    },
+    {
+        "name_pt": "Pacote Pro",
+        "credits": 400,
+        "price_cents": 9990,
+        "is_active": True,
+    },
+)
+
+
+async def seed_packages(session: AsyncSession) -> list[Package]:
+    """Insert missing default credit packages idempotently by name_pt."""
+    existing_result = await session.execute(select(Package.name_pt))
+    existing_names = set(existing_result.scalars().all())
+
+    created: list[Package] = []
+    for seed in PACKAGE_SEEDS:
+        if seed["name_pt"] in existing_names:
+            continue
+        pkg = Package(**seed)
+        session.add(pkg)
+        created.append(pkg)
+
+    if created:
+        await session.commit()
+    return created
 
 
 async def seed_templates(session: AsyncSession) -> list[Template]:

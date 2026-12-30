@@ -18,8 +18,9 @@ from app.db import create_engine_and_sessionmaker
 from app.logging_config import configure_logging, request_id_ctx
 from app.ml.age_gate import estimate_age
 from app.providers.deepstrip import DeepStripClient, DeepStripProtocol
+from app.providers.mercadopago import MercadoPagoClient, MercadoPagoProtocol
 from app.redis_client import create_arq_pool, create_redis_client
-from app.routers import auth, health, jobs, providers, templates, uploads
+from app.routers import auth, health, jobs, payments, providers, templates, uploads
 from app.sentry_config import init_sentry
 from app.storage import S3StorageService, StorageProtocol
 
@@ -35,6 +36,8 @@ def create_app(
     storage: StorageProtocol | None = None,
     deepstrip: DeepStripProtocol | None = None,
     age_gate: Any | None = None,
+    mercadopago: MercadoPagoProtocol | None = None,
+    email_sender: Any | None = None,
 ) -> FastAPI:
     app_settings = settings or get_settings()
     configure_logging(
@@ -90,6 +93,18 @@ def create_app(
             application.state.age_gate = estimate_age
         else:
             application.state.age_gate = None
+
+        if mercadopago is not None:
+            application.state.mercadopago = mercadopago
+        elif app_settings.mercadopago_access_token:
+            application.state.mercadopago = MercadoPagoClient(
+                access_token=app_settings.mercadopago_access_token,
+                base_url=app_settings.mercadopago_base_url,
+            )
+        else:
+            application.state.mercadopago = None
+
+        application.state.email_sender = email_sender
 
         logger.info(
             "API application ready",
@@ -174,6 +189,7 @@ def create_app(
     application.include_router(templates.router)
     application.include_router(providers.router)
     application.include_router(jobs.router)
+    application.include_router(payments.router)
 
     return application
 

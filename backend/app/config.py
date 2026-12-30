@@ -76,6 +76,16 @@ class Settings(BaseSettings):
     age_gate_enabled: bool = True
     age_gate_timeout_seconds: float = Field(default=30.0, ge=1.0, le=120.0)
 
+    # Payments (Fase B — Mercado Pago) & SMTP receipts
+    mercadopago_access_token: str = ""
+    mercadopago_webhook_secret: str = ""
+    mercadopago_base_url: str = "https://api.mercadopago.com"
+    smtp_host: str = ""
+    smtp_port: int = Field(default=587, ge=1, le=65535)
+    smtp_user: str = ""
+    smtp_password: str = ""
+    smtp_from: str = "noreply@vidmotion.app"
+
     # Upload limits
     upload_max_bytes: int = Field(default=12 * 1024 * 1024, ge=1024)
     upload_video_max_bytes: int = Field(default=100 * 1024 * 1024, ge=1024)
@@ -102,6 +112,13 @@ class Settings(BaseSettings):
         "runpod_endpoint_id",
         "edit_provider",
         "video_provider",
+        "mercadopago_access_token",
+        "mercadopago_webhook_secret",
+        "mercadopago_base_url",
+        "smtp_host",
+        "smtp_user",
+        "smtp_password",
+        "smtp_from",
         mode="before",
     )
     @classmethod

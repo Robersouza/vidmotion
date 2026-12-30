@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import (
 from app.config import Settings
 from app.main import create_app
 from app.models import Base
-from app.seeds import seed_templates
+from app.seeds import seed_packages, seed_templates
 
 
 class InMemoryStorageService:
@@ -180,6 +180,7 @@ async def app_env(test_settings: Settings) -> AsyncIterator[dict[str, Any]]:
     )
     async with session_factory() as seed_session:
         await seed_templates(seed_session)
+        await seed_packages(seed_session)
     fake_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
     storage = InMemoryStorageService(
         presigned_ttl_seconds=test_settings.s3_presigned_url_ttl_seconds
