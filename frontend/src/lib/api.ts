@@ -34,6 +34,7 @@ export interface TemplateItem {
   id: number;
   slug: string;
   name_pt: string;
+  category?: string;
   duration_s: number;
   credit_cost: number;
   tags?: string[];
@@ -45,6 +46,60 @@ export interface TemplateItem {
   preview_url?: string | null;
   reference_video_key?: string | null;
   prompt_base?: string | null;
+  verified?: boolean;
+  generation_count?: number;
+  success_rate?: number | null;
+}
+
+export interface AdminPromptTemplate {
+  id: number;
+  slug: string;
+  name_pt: string;
+  category: string;
+  tags: string[];
+  block_1: string;
+  block_2: string;
+  block_3: string;
+  block_4: string;
+  block_5: string;
+  negative: string;
+  negative_extra: string;
+  duration_s: number;
+  credit_cost: number;
+  is_active: boolean;
+  verified: boolean;
+  verified_at: string | null;
+  generation_count: number;
+  success_rate: number | null;
+  created_at: string | null;
+}
+
+export interface AdminPromptTemplateInput {
+  slug: string;
+  name_pt: string;
+  category: string;
+  tags: string[];
+  block_1: string;
+  block_2: string;
+  block_3: string;
+  block_4: string;
+  block_5: string;
+  negative: string;
+  negative_extra: string;
+  duration_s: number;
+  credit_cost: number;
+}
+
+export interface AdminPromptImportError {
+  index: number;
+  slug: string;
+  field: string;
+  message: string;
+}
+
+export interface AdminPromptImportResponse {
+  created: number;
+  errors: AdminPromptImportError[];
 }
 
 export interface TemplateAdminCreateInput {
@@ -333,11 +388,125 @@ export const api = {
     });
   },
 
-  listPublicTemplates(): Promise<TemplateItem[]> {
-    return apiRequest<TemplateItem[]>("/v1/templates/public", {
+  listPublicTemplates(params?: {
+    category?: string;
+    tag?: string;
+    sort?: "success_rate" | "recent";
+    favorites?: boolean;
+  }): Promise<TemplateItem[]> {
+    const qs = new URLSearchParams();
+    if (params?.category) qs.set("category", params.category);
+    if (params?.tag) qs.set("tag", params.tag);
+    if (params?.sort) qs.set("sort", params.sort);
+    if (params?.favorites) qs.set("favorites", "true");
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return apiRequest<TemplateItem[]>(`/v1/templates/public${suffix}`, {
       method: "GET",
       cache: "no-store",
     });
+  },
+
+  listAdminPromptTemplates(
+    verified?: boolean | null
+  ): Promise<AdminPromptTemplate[]> {
+    const qs = new URLSearchParams();
+    if (verified !== undefined && verified !== null) {
+      qs.set("verified", String(verified));
+    }
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return apiRequest<AdminPromptTemplate[]>(`/v1/admin/templates${suffix}`, {
+      method: "GET",
+      cache: "no-store",
+    });
+  },
+
+  createAdminPromptTemplate(
+    input: AdminPromptTemplateInput
+  ): Promise<AdminPromptTemplate> {
+    return apiRequest<AdminPromptTemplate>("/v1/admin/templates", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+      requireCsrf: true,
+    });
+  },
+
+  patchAdminPromptTemplate(
+    templateId: number,
+    input: Partial<AdminPromptTemplateInput>
+  ): Promise<AdminPromptTemplate> {
+    return apiRequest<AdminPromptTemplate>(`/v1/admin/templates/${templateId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+      requireCsrf: true,
+    });
+  },
+
+  duplicateAdminPromptTemplate(templateId: number): Promise<AdminPromptTemplate> {
+    return apiRequest<AdminPromptTemplate>(
+      `/v1/admin/templates/${templateId}/duplicate`,
+      {
+        method: "POST",
+        requireCsrf: true,
+      }
+    );
+  },
+
+  verifyAdminPromptTemplate(templateId: number): Promise<AdminPromptTemplate> {
+    return apiRequest<AdminPromptTemplate>(
+      `/v1/admin/templates/${templateId}/verify`,
+      {
+        method: "POST",
+        requireCsrf: true,
+      }
+    );
+  },
+
+  unpublishAdminPromptTemplate(templateId: number): Promise<AdminPromptTemplate> {
+    return apiRequest<AdminPromptTemplate>(
+      `/v1/admin/templates/${templateId}/unpublish`,
+      {
+        method: "POST",
+        requireCsrf: true,
+      }
+    );
+  },
+
+  async importAdminPromptTemplates(
+    text: string
+  ): Promise<AdminPromptImportResponse> {
+    const csrfCookie =
+      typeof document !== "undefined"
+        ? document.cookie
+            .split("; ")
+            .find((c) => c.startsWith("vidmotion_csrf="))
+            ?.split("=")[1] ?? ""
+        : "";
+    const resp = await fetch(`${getApiBaseUrl()}/v1/admin/templates/import`, {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+        ...(csrfCookie ? { "X-CSRF-Token": decodeURIComponent(csrfCookie) } : {}),
+      },
+      body: JSON.stringify({ text }),
+    });
+    const data = (await resp.json()) as AdminPromptImportResponse & {
+      detail?: unknown;
+    };
+    if (!resp.ok && !Array.isArray(data.errors)) {
+      throw new ApiError(
+        resp.status,
+        typeof data.detail === "string"
+          ? data.detail
+          : "Falha ao importar lote."
+      );
+    }
+    return {
+      created: data.created ?? 0,
+      errors: Array.isArray(data.errors) ? data.errors : [],
+    };
   },
 
   toggleTemplateLike(templateId: number): Promise<TemplateInteractionResponse> {

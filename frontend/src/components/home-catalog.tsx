@@ -4,6 +4,8 @@ import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import {
   ArrowRight,
+  Bookmark,
+  CheckCircle2,
   ChevronDown,
   Film,
   Flame,
@@ -80,15 +82,45 @@ const FAQ_ITEMS = [
 
 export function HomeCatalog() {
   const [templates, setTemplates] = useState<TemplateItem[]>([]);
+  const [activeCategory, setActiveCategory] = useState<string>("all");
   const [activeTag, setActiveTag] = useState<string>("all");
+  const [sortBy, setSortBy] = useState<"success_rate" | "recent">("success_rate");
+  const [onlyFavorites, setOnlyFavorites] = useState<boolean>(false);
   const [openFaq, setOpenFaq] = useState<number | null>(0);
 
   useEffect(() => {
     api
-      .listPublicTemplates()
+      .listPublicTemplates({
+        sort: sortBy,
+        favorites: onlyFavorites || undefined,
+      })
       .then(setTemplates)
       .catch(() => undefined);
-  }, []);
+  }, [sortBy, onlyFavorites]);
+
+  async function handleToggleFavorite(e: React.MouseEvent, templateId: number) {
+    e.preventDefault();
+    e.stopPropagation();
+    try {
+      const res = await api.toggleTemplateFavorite(templateId);
+      setTemplates((prev) =>
+        prev.map((t) =>
+          t.id === templateId ? { ...t, favorited: res.favorited } : t
+        )
+      );
+    } catch {
+      // Unauthenticated users can log in to save favorites
+    }
+  }
+
+  const allCategories = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const tpl of templates) {
+      const cat = tpl.category || "geral";
+      counts.set(cat, (counts.get(cat) ?? 0) + 1);
+    }
+    return Array.from(counts.entries());
+  }, [templates]);
 
   const allTags = useMemo(() => {
     const counts = new Map<string, number>();
@@ -101,9 +133,13 @@ export function HomeCatalog() {
   }, [templates]);
 
   const filtered = useMemo(() => {
-    if (activeTag === "all") return templates;
-    return templates.filter((t) => (t.tags ?? []).includes(activeTag));
-  }, [templates, activeTag]);
+    return templates.filter((t) => {
+      const cat = t.category || "geral";
+      if (activeCategory !== "all" && cat !== activeCategory) return false;
+      if (activeTag !== "all" && !(t.tags ?? []).includes(activeTag)) return false;
+      return true;
+    });
+  }, [templates, activeCategory, activeTag]);
 
   return (
     <div className="min-h-screen bg-background text-foreground">
@@ -198,9 +234,78 @@ export function HomeCatalog() {
                 Catálogo de Cenas (Templates)
               </h2>
               <p className="text-xs text-muted-foreground">
-                Explore as cenas prontas antes de entrar. Clique em qualquer card para abrir direto no estúdio.
+                Ordenado por taxa de acerto. Filtre por categoria, tags ou favoritos.
               </p>
             </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setSortBy("success_rate")}
+                className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
+                  sortBy === "success_rate"
+                    ? "border-primary bg-primary/20 text-foreground"
+                    : "border-border bg-secondary text-muted-foreground hover:border-primary/50"
+                }`}
+              >
+                Maior acerto
+              </button>
+              <button
+                type="button"
+                onClick={() => setSortBy("recent")}
+                className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
+                  sortBy === "recent"
+                    ? "border-primary bg-primary/20 text-foreground"
+                    : "border-border bg-secondary text-muted-foreground hover:border-primary/50"
+                }`}
+              >
+                Recentes
+              </button>
+              <button
+                type="button"
+                onClick={() => setOnlyFavorites((v) => !v)}
+                className={`inline-flex items-center gap-1 rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
+                  onlyFavorites
+                    ? "border-[#FF2D95] bg-[#FF2D95]/20 text-foreground"
+                    : "border-border bg-secondary text-muted-foreground hover:border-primary/50"
+                }`}
+              >
+                <Bookmark className="h-3 w-3" />
+                Favoritos
+              </button>
+            </div>
+          </div>
+
+          {allCategories.length > 0 && (
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => setActiveCategory("all")}
+                className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
+                  activeCategory === "all"
+                    ? "border-primary bg-primary/20 text-foreground"
+                    : "border-border bg-secondary text-muted-foreground hover:border-primary/50"
+                }`}
+              >
+                Todas categorias ({templates.length})
+              </button>
+              {allCategories.map(([cat, count]) => (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => setActiveCategory(cat)}
+                  className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
+                    activeCategory === cat
+                      ? "border-primary bg-primary/20 text-foreground"
+                      : "border-border bg-secondary text-muted-foreground hover:border-primary/50"
+                  }`}
+                >
+                  {cat} ({count})
+                </button>
+              ))}
+            </div>
+          )}
+
+          {allTags.length > 0 && (
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
@@ -211,7 +316,7 @@ export function HomeCatalog() {
                     : "border-border bg-secondary text-muted-foreground hover:border-primary/50"
                 }`}
               >
-                Todos ({templates.length})
+                Todas tags
               </button>
               {allTags.map(([tag, count]) => (
                 <button
@@ -228,13 +333,12 @@ export function HomeCatalog() {
                 </button>
               ))}
             </div>
-          </div>
+          )}
 
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {filtered.map((tpl) => (
-              <Link
+              <div
                 key={tpl.id}
-                href={`/dashboard?tab=fal_i2v&template=${tpl.id}`}
                 className="group flex flex-col justify-between rounded-2xl border border-border bg-card p-5 transition-all hover:border-primary/70 hover:shadow-[0_0_24px_rgba(168,85,247,0.2)]"
               >
                 <div>
@@ -242,19 +346,28 @@ export function HomeCatalog() {
                     <div className="flex items-center gap-2">
                       <Film className="h-4 w-4 text-primary" />
                       <span className="text-xs font-medium text-muted-foreground">
-                        Vídeo {tpl.duration_s}s
+                        {tpl.duration_s}s • {tpl.category || "geral"}
                       </span>
                     </div>
                     <div className="flex items-center gap-2">
-                      {tpl.badge && (
-                        <Badge variant="outline" className="border-[#FF2D95]/50 text-[#FF2D95] text-[10px] uppercase">
-                          {tpl.badge}
-                        </Badge>
+                      {tpl.success_rate !== null && tpl.success_rate !== undefined && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-400">
+                          <CheckCircle2 className="h-3 w-3" />
+                          {Math.round(tpl.success_rate * 100)}%
+                        </span>
                       )}
-                      <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
-                        <Heart className="h-3.5 w-3.5 text-[#FF2D95]" />
-                        {tpl.likes_count ?? 0}
-                      </span>
+                      <button
+                        type="button"
+                        aria-label="Favoritar template"
+                        onClick={(e) => handleToggleFavorite(e, tpl.id)}
+                        className="rounded-lg p-1 text-muted-foreground hover:bg-secondary hover:text-[#FF2D95]"
+                      >
+                        <Bookmark
+                          className={`h-4 w-4 ${
+                            tpl.favorited ? "fill-[#FF2D95] text-[#FF2D95]" : ""
+                          }`}
+                        />
+                      </button>
                     </div>
                   </div>
                   <h3 className="mt-3 text-base font-bold group-hover:text-primary">
@@ -272,15 +385,24 @@ export function HomeCatalog() {
                   </div>
                 </div>
                 <div className="mt-4 flex items-center justify-between border-t border-border/60 pt-3 text-xs">
-                  <span className="font-bold text-[#FF2D95]">
-                    {tpl.credit_cost} créditos
-                  </span>
-                  <span className="inline-flex items-center gap-1 font-medium text-primary">
-                    Usar cena
+                  <div className="flex items-center gap-2">
+                    <span className="font-bold text-[#FF2D95]">
+                      {tpl.credit_cost} créditos
+                    </span>
+                    <span className="inline-flex items-center gap-1 text-muted-foreground">
+                      <Heart className="h-3 w-3 text-[#FF2D95]" />
+                      {tpl.likes_count ?? 0}
+                    </span>
+                  </div>
+                  <Link
+                    href={`/dashboard?tab=fal_i2v&template=${tpl.id}`}
+                    className="inline-flex items-center gap-1 font-medium text-primary hover:underline"
+                  >
+                    Usar este
                     <ArrowRight className="h-3.5 w-3.5" />
-                  </span>
+                  </Link>
                 </div>
-              </Link>
+              </div>
             ))}
           </div>
         </section>
