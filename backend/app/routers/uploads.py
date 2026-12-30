@@ -15,6 +15,7 @@ from app.deps import (
     get_db_session,
     get_redis,
     get_storage,
+    get_video_prober,
     require_csrf,
 )
 from app.image_validation import (
@@ -30,6 +31,7 @@ from app.redis_client import clear_upload_cache, mark_upload_cached
 from app.retention import default_upload_expires_at
 from app.schemas import GalleryItem, UploadResponse
 from app.storage import StorageProtocol
+from app.video_probe import probe_and_validate_video
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/v1", tags=["uploads"])
@@ -123,6 +125,7 @@ async def upload_video(
     db: AsyncSession = Depends(get_db_session),
     redis: Redis = Depends(get_redis),
     storage: StorageProtocol = Depends(get_storage),
+    video_prober: Any | None = Depends(get_video_prober),
 ) -> UploadResponse:
     await enforce_sliding_window_rate_limit(
         redis,
@@ -138,6 +141,23 @@ async def upload_video(
             max_bytes=settings.upload_video_max_bytes,
         )
         ext, content_type = validate_video_bytes(raw_bytes)
+        if video_prober is not None:
+            await probe_and_validate_video(
+                raw_bytes,
+                ext=ext,
+                max_bytes=settings.upload_video_max_bytes,
+                max_duration_s=settings.upload_video_max_duration_s,
+                timeout_s=settings.upload_video_probe_timeout_s,
+                runner=video_prober,
+            )
+        elif settings.app_env != "test":
+            await probe_and_validate_video(
+                raw_bytes,
+                ext=ext,
+                max_bytes=settings.upload_video_max_bytes,
+                max_duration_s=settings.upload_video_max_duration_s,
+                timeout_s=settings.upload_video_probe_timeout_s,
+            )
     except ImageValidationError as exc:
         raise HTTPException(
             status_code=HTTP_422_STATUS,

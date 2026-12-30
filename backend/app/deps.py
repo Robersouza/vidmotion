@@ -54,6 +54,10 @@ def get_email_sender(request: Request) -> Any | None:
     return getattr(request.app.state, "email_sender", None)
 
 
+def get_video_prober(request: Request) -> Any | None:
+    return getattr(request.app.state, "video_prober", None)
+
+
 def require_csrf(
     request: Request,
     settings: Settings = Depends(get_app_settings),

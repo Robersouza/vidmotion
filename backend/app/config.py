@@ -88,7 +88,9 @@ class Settings(BaseSettings):
 
     # Upload limits
     upload_max_bytes: int = Field(default=12 * 1024 * 1024, ge=1024)
-    upload_video_max_bytes: int = Field(default=100 * 1024 * 1024, ge=1024)
+    upload_video_max_bytes: int = Field(default=50 * 1024 * 1024, ge=1024)
+    upload_video_max_duration_s: float = Field(default=30.0, ge=1.0, le=300.0)
+    upload_video_probe_timeout_s: float = Field(default=10.0, ge=1.0, le=60.0)
     upload_min_dimension_px: int = Field(default=512, ge=1)
     upload_cache_ttl_seconds: int = Field(default=86400, ge=60)
 
