@@ -154,6 +154,7 @@ async def process_job(ctx: dict[str, Any], job_id: str) -> dict[str, Any]:
             video_provider=ctx.get("video_provider"),
             read_ttl=read_ttl,
             seed_count=settings.seed_count if settings is not None else 1,
+            interpolate=settings.interpolate if settings is not None else False,
         )
 
     now_iso = datetime.now(timezone.utc).isoformat()

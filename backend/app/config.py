@@ -78,6 +78,7 @@ class Settings(BaseSettings):
     frame_approval_required: bool = False
     qc_enabled: bool = False
     seed_count: int = Field(default=1, ge=1, le=2)
+    interpolate: bool = False
 
     # Payments (Fase B — Mercado Pago) & SMTP receipts
     mercadopago_access_token: str = ""

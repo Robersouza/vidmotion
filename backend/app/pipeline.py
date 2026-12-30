@@ -19,6 +19,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.audio_mix import mix_audio_bed_nonblocking
+from app.video_interpolate import TARGET_FPS as INTERPOLATE_TARGET_FPS, interpolate_video_32fps
 from app.image_validation import (
     ImageValidationError,
     build_output_frame_key,
@@ -608,6 +609,8 @@ async def _execute_animated_step(
     video_qc: Callable[[bytes, bytes], Awaitable[Any]] | None = None,
     audio_mix_runner: Callable[[list[str]], bytes] | None = None,
     seed_count: int = 1,
+    interpolate: bool = False,
+    interpolate_runner: Callable[[list[str]], bytes] | None = None,
 ) -> dict[str, Any]:
     """Execute `animated` step via fal.ai Wan I2V (supports template + manual + 480p/720p)."""
     if not job.result_frame_key:
@@ -842,6 +845,16 @@ async def _execute_animated_step(
                     )
 
             final_video_bytes = gen.video_bytes
+            interpolated_fps: int | None = None
+            if interpolate or bool(params.get("interpolate", False)):
+                final_video_bytes, did_interp = await interpolate_video_32fps(
+                    final_video_bytes,
+                    target_fps=INTERPOLATE_TARGET_FPS,
+                    runner=interpolate_runner,
+                )
+                if did_interp:
+                    interpolated_fps = INTERPOLATE_TARGET_FPS
+
             audio_mixed = False
             if job.template_id is not None:
                 bed = (
@@ -888,6 +901,7 @@ async def _execute_animated_step(
                 "provider_id": gen.provider_id,
                 "resolution": resolution,
                 "audio_mixed": audio_mixed,
+                "interpolated_fps": interpolated_fps,
                 "started_at": started_at,
                 "finished_at": finished_at.isoformat(),
             }
@@ -1638,6 +1652,8 @@ async def advance(
     video_qc: Callable[[bytes, bytes], Awaitable[Any]] | None = None,
     audio_mix_runner: Callable[[list[str]], bytes] | None = None,
     seed_count: int = 1,
+    interpolate: bool = False,
+    interpolate_runner: Callable[[list[str]], bytes] | None = None,
 ) -> dict[str, Any]:
     """Idempotent job state machine supporting all M2 + M3 DeepStrip & RunPod/fal modes."""
     parsed_id = job_id if isinstance(job_id, uuid.UUID) else uuid.UUID(str(job_id))
@@ -1818,6 +1834,8 @@ async def advance(
                 video_qc=video_qc,
                 audio_mix_runner=audio_mix_runner,
                 seed_count=seed_count,
+                interpolate=interpolate,
+                interpolate_runner=interpolate_runner,
             )
 
         return {
