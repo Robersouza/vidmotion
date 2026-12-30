@@ -14,6 +14,7 @@ JobStatus = Literal[
     "needs_review",
     "ready",
     "failed",
+    "expired",
 ]
 JobMode = Literal[
     "template",

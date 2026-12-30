@@ -52,6 +52,7 @@ from app.redis_client import (
     mark_age_gate_rejected,
     publish_job_event,
 )
+from app.retention import default_job_retention_at
 from app.schemas import (
     DetectedPerson,
     JobCreateRequest,
@@ -102,8 +103,12 @@ def _to_job_item(job: Job, storage: StorageProtocol) -> JobItem:
     )
     return JobItem(
         id=job.id,
-        source_key=job.source_key,
-        source_url=storage.generate_presigned_get_url(key=job.source_key),
+        source_key=job.source_key or "",
+        source_url=(
+            storage.generate_presigned_get_url(key=job.source_key)
+            if job.source_key
+            else ""
+        ),
         mode=job.mode,  # type: ignore[arg-type]
         template_id=job.template_id,
         current_step=job.current_step,
@@ -253,6 +258,7 @@ async def create_job(
         result_frame_key=payload.source_key if recreate_scene_direct else None,
         params=params,
         consent_at=now,
+        retention_at=default_job_retention_at(now),
         current_step="edit_frame" if recreate_scene_direct else "uploaded",
         status="queued",
         steps=(
@@ -762,6 +768,7 @@ async def reanimate_job_frame(
         body_desc=parent.body_desc,
         estimated_age=parent.estimated_age,
         consent_at=parent.consent_at or now,
+        retention_at=default_job_retention_at(now),
         result_frame_key=parent.result_frame_key,
         current_step="edit_frame",
         status="queued",
@@ -898,16 +905,18 @@ async def delete_job(
     source_key = job.source_key
     result_frame_key = job.result_frame_key
     result_video_key = job.result_video_key
-    other_refs_result = await db.execute(
-        select(func.count())
-        .select_from(Job)
-        .where(Job.source_key == source_key, Job.id != job.id)
-    )
-    other_refs = int(other_refs_result.scalar_one())
+    other_refs = 0
+    if source_key:
+        other_refs_result = await db.execute(
+            select(func.count())
+            .select_from(Job)
+            .where(Job.source_key == source_key, Job.id != job.id)
+        )
+        other_refs = int(other_refs_result.scalar_one())
 
-    if other_refs == 0:
-        await storage.delete_object(key=source_key)
-        await clear_upload_cache(redis, key=source_key)
+        if other_refs == 0:
+            await storage.delete_object(key=source_key)
+            await clear_upload_cache(redis, key=source_key)
 
     if result_frame_key:
         await storage.delete_object(key=result_frame_key)

@@ -20,6 +20,7 @@ from app.redis_client import (
     create_redis_client,
     publish_job_event,
 )
+from app.retention import purge_expired_media
 from app.sentry_config import init_sentry
 from app.storage import S3StorageService
 
@@ -101,6 +102,20 @@ async def worker_heartbeat(ctx: dict[str, Any]) -> None:
         )
 
 
+async def worker_purge_expired_media(ctx: dict[str, Any]) -> dict[str, int]:
+    """Daily cron job to purge expired src (30d) and out (90d) media from B2."""
+    session_factory = ctx.get("session_factory")
+    storage = ctx.get("storage")
+    redis_client = ctx.get("app_redis")
+    if session_factory is None or storage is None:
+        return {"uploads_purged": 0, "jobs_purged": 0, "objects_deleted": 0}
+    return await purge_expired_media(
+        session_factory=session_factory,
+        storage=storage,
+        redis=redis_client,
+    )
+
+
 async def process_job(ctx: dict[str, Any], job_id: str) -> dict[str, Any]:
     """Process a queued job through M2a pipeline (`edit_frame`).
 
@@ -156,7 +171,10 @@ async def process_job(ctx: dict[str, Any], job_id: str) -> dict[str, Any]:
 
 class WorkerSettings:
     functions = [process_job]
-    cron_jobs = [cron(worker_heartbeat, second={0, 20, 40}, unique=True)]
+    cron_jobs = [
+        cron(worker_heartbeat, second={0, 20, 40}, unique=True),
+        cron(worker_purge_expired_media, hour=3, minute=15, unique=True),
+    ]
     on_startup = startup
     on_shutdown = shutdown
     redis_settings = build_arq_redis_settings(get_settings())

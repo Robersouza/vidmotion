@@ -27,6 +27,7 @@ from app.image_validation import (
 from app.models import User, UserUpload
 from app.rate_limit import enforce_sliding_window_rate_limit
 from app.redis_client import clear_upload_cache, mark_upload_cached
+from app.retention import default_upload_expires_at
 from app.schemas import GalleryItem, UploadResponse
 from app.storage import StorageProtocol
 
@@ -90,6 +91,7 @@ async def upload_photo(
             object_key=object_key,
             media_type="image",
             filename=(file.filename or "")[:120] or None,
+            expires_at=default_upload_expires_at(),
         )
     )
     await db.commit()
@@ -163,6 +165,7 @@ async def upload_video(
             object_key=object_key,
             media_type="video",
             filename=(file.filename or "")[:120] or None,
+            expires_at=default_upload_expires_at(),
         )
     )
     await db.commit()
@@ -187,7 +190,10 @@ async def list_gallery(
     db: AsyncSession = Depends(get_db_session),
     storage: StorageProtocol = Depends(get_storage),
 ) -> list[GalleryItem]:
-    stmt = select(UserUpload).where(UserUpload.user_id == current_user.id)
+    stmt = select(UserUpload).where(
+        UserUpload.user_id == current_user.id,
+        UserUpload.object_key.is_not(None),
+    )
     if media_type:
         stmt = stmt.where(UserUpload.media_type == media_type)
     stmt = stmt.order_by(UserUpload.created_at.desc()).limit(limit)
@@ -196,14 +202,50 @@ async def list_gallery(
     return [
         GalleryItem(
             id=row.id,
-            key=row.object_key,
-            url=storage.generate_presigned_get_url(key=row.object_key),
+            key=str(row.object_key),
+            url=storage.generate_presigned_get_url(key=str(row.object_key)),
             media_type=row.media_type,  # type: ignore[arg-type]
             filename=row.filename,
             created_at=row.created_at,
         )
         for row in rows
+        if row.object_key
     ]
+
+
+@router.delete(
+    "/uploads/{upload_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(require_csrf)],
+)
+async def delete_upload(
+    upload_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db_session),
+    redis: Redis = Depends(get_redis),
+    storage: StorageProtocol = Depends(get_storage),
+) -> Response:
+    """Immediately delete a user's `src` upload object from B2 and return 204."""
+    row = (
+        await db.execute(
+            select(UserUpload).where(
+                UserUpload.id == upload_id,
+                UserUpload.user_id == current_user.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Upload not found.",
+        )
+
+    if row.object_key:
+        await storage.delete_object(key=row.object_key)
+        await clear_upload_cache(redis, key=row.object_key)
+    await db.delete(row)
+    await db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.delete(
@@ -232,8 +274,9 @@ async def delete_gallery_item(
             detail="Gallery item not found.",
         )
 
-    await storage.delete_object(key=row.object_key)
-    await clear_upload_cache(redis, key=row.object_key)
+    if row.object_key:
+        await storage.delete_object(key=row.object_key)
+        await clear_upload_cache(redis, key=row.object_key)
     await db.delete(row)
     await db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)

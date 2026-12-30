@@ -166,7 +166,7 @@ class Job(Base):
             name="jobs_mode_check",
         ),
         CheckConstraint(
-            "status in ('queued','running','needs_person_choice','needs_review','ready','failed')",
+            "status in ('queued','running','needs_person_choice','needs_review','ready','failed','expired')",
             name="jobs_status_check",
         ),
         Index("jobs_user_created_idx", "user_id", desc("created_at")),
@@ -202,7 +202,7 @@ class Job(Base):
         nullable=True,
     )
     user_prompt: Mapped[str | None] = mapped_column(Text, nullable=True)
-    source_key: Mapped[str] = mapped_column(Text, nullable=False)
+    source_key: Mapped[str | None] = mapped_column(Text, nullable=True)
     source_faces: Mapped[int] = mapped_column(
         Integer,
         nullable=False,
@@ -261,6 +261,10 @@ class Job(Base):
         DateTime(timezone=True),
         nullable=True,
     )
+    retention_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
 
     user: Mapped[User] = relationship(back_populates="jobs")
     template: Mapped[Template | None] = relationship(back_populates="jobs")
@@ -313,7 +317,7 @@ class UserUpload(Base):
         ForeignKey("users.id", ondelete="CASCADE"),
         nullable=False,
     )
-    object_key: Mapped[str] = mapped_column(Text, unique=True, nullable=False)
+    object_key: Mapped[str | None] = mapped_column(Text, unique=True, nullable=True)
     media_type: Mapped[str] = mapped_column(Text, nullable=False, default="image")
     filename: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
@@ -321,6 +325,14 @@ class UserUpload(Base):
         nullable=False,
         default=lambda: datetime.now(timezone.utc),
         server_default=func.now(),
+    )
+    expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    expired_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
     )
 
 
